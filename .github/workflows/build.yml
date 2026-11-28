@@ -15,6 +15,7 @@ jobs:
           gradle-version: '8.4'
       - name: Create Gradle Configs
         run: |
+          echo "android.useAndroidX=true" > gradle.properties
           cat << 'EOF' > settings.gradle
           pluginManagement {
               repositories {
