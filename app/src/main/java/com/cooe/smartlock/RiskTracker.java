@@ -36,10 +36,18 @@ public class RiskTracker {
         return "(function(){" +
             "if(window._cooeInjected)return; window._cooeInjected=true;" +
             "setInterval(function(){" +
-            "  let txt = document.body.innerText || '';" +
-            "  let m = txt.match(/(?:Balance|Wallet|₹|INR)\\s*[:\\-]?\\s*([0-9,]+(?:\\.[0-9]+)?)/i);" +
-            "  if(m && m){ let val = parseFloat(m.replace(/,/g,'')); if(val > 0) AndroidBridge.onBalanceUpdate(val); }" +
-            "}, 2500);" +
+            "  let els = document.querySelectorAll('span, div, p, b, strong');" +
+            "  for(let el of els){" +
+            "    if(el.children.length === 0){" +
+            "      let t = (el.innerText || '').trim();" +
+            "      let m = t.match(/^₹\\s*([0-9,]+(?:\\.[0-9]+)?)$/);" +
+            "      if(m){" +
+            "        let val = parseFloat(m[1].replace(/,/g,''));" +
+            "        if(!isNaN(val) && val >= 0){ AndroidBridge.onBalanceUpdate(val); break; }" +
+            "      }" +
+            "    }" +
+            "  }" +
+            "}, 1500);" +
             "let curBet = null;" +
             "function parseBet(raw){" +
             "  try{" +
@@ -53,7 +61,7 @@ public class RiskTracker {
             "function checkRes(data){" +
             "  let list = data?.queryset || data?.data || (Array.isArray(data)?data:[]);" +
             "  if(!list.length || !curBet) return;" +
-            "  let rec = curBet.p ? list.find(x=>String(x.period||x.issue||'')===curBet.p) : list;" +
+            "  let rec = curBet.p ? list.find(x=>String(x.period||x.issue||'')===curBet.p) : list[0];" +
             "  if(!rec) return;" +
             "  let win = rec.is_red_win===true?'RED':(rec.is_black_win===true?'BLACK':'');" +
             "  if(!win) return;" +
@@ -62,8 +70,8 @@ public class RiskTracker {
             "}" +
             "const oFetch = window.fetch;" +
             "window.fetch = async function(...args){" +
-            "  let u = String(args?.url || args || '');" +
-            "  if(args?.body) parseBet(String(args.body));" +
+            "  let u = String(args[0]?.url || args[0] || '');" +
+            "  if(args[1]?.body) parseBet(String(args[1].body));" +
             "  const res = await oFetch.apply(this, args);" +
             "  if(u.match(/luckyhit|records/i)) res.clone().json().then(checkRes).catch(()=>{});" +
             "  return res;" +
@@ -99,7 +107,7 @@ public class RiskTracker {
                     prefs.edit().putFloat("peak_bal", peak).apply();
                 }
                 prefs.edit().putFloat("curr_bal", bal).apply();
-                if (peak > 0 && bal <= (peak * 0.70f)) {
+                if (peak >= 1f && bal <= (peak * 0.70f)) {
                     prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS).apply();
                 }
             });
