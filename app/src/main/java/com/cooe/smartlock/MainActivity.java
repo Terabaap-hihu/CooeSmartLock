@@ -3,6 +3,7 @@ package com.cooe.smartlock;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -71,8 +72,8 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String u = request.getUrl().toString();
-                if (RiskTracker.isTradingBlocked(prefs) && u.toLowerCase().contains("cooe03")) {
-                    Toast.makeText(MainActivity.this, "Cooe03 Locked! Baki sites chala sakte hain.", Toast.LENGTH_SHORT).show();
+                if (isBlockedUrl(u)) {
+                    Toast.makeText(MainActivity.this, "⛔ Cooe03 Locked hai!", Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 urlInput.setText(u);
@@ -80,10 +81,25 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (isBlockedUrl(url)) {
+                    view.stopLoading();
+                    view.loadUrl("https://google.com");
+                    Toast.makeText(MainActivity.this, "⛔ Cooe03 Blocked! Lock abhi chalu hai.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                urlInput.setText(url);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
+                if (isBlockedUrl(url)) {
+                    view.loadUrl("https://google.com");
+                    return;
+                }
                 urlInput.setText(url);
                 CookieManager.getInstance().flush();
-                if (url.toLowerCase().contains("cooe03")) {
+                if (url.toLowerCase().contains("cooe")) {
                     webView.evaluateJavascript(RiskTracker.getTrackerJS(), null);
                 }
             }
@@ -113,17 +129,17 @@ public class MainActivity extends AppCompatActivity {
         root.addView(lockOverlay);
         setContentView(root);
 
-             urlInput.setOnEditorActionListener((v, actionId, event) -> {
+        urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
             if (q.equalsIgnoreCase("testloss")) {
-                prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + 15000).apply();
-                loadSmartUrl("https://google.com");
-                Toast.makeText(this, "TEST: 15-Sec Cooe03 Lock Chalu!", Toast.LENGTH_LONG).show();
+                prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + 30000).apply();
+                webView.loadUrl("https://google.com");
+                Toast.makeText(this, "TEST: 30-Sec Cooe03 Lock Chalu!", Toast.LENGTH_LONG).show();
                 return true;
             }
             if (q.equalsIgnoreCase("testsl")) {
-                prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + 15000).apply();
+                prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + 30000).apply();
                 return true;
             }
             if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com/search?q=" + q;
@@ -131,16 +147,22 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
 
-
-
         loadSmartUrl("https://google.com");
         startMonitorLoop();
     }
 
+    private boolean isBlockedUrl(String url) {
+        if (url == null) return false;
+        String low = url.toLowerCase();
+        // Agar lock active hai aur URL Google Search nahi hai, aur usmein 'cooe' ya 'luckyhit' hai toh block karein
+        boolean isGoogleSearch = low.startsWith("https://google.com/search");
+        return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
+    }
+
     private void loadSmartUrl(String url) {
         if (RiskTracker.isHardLocked(prefs)) return;
-        if (RiskTracker.isTradingBlocked(prefs) && url.toLowerCase().contains("cooe03")) {
-            Toast.makeText(this, "2 Loss Lock Active! Cooe03 band hai.", Toast.LENGTH_LONG).show();
+        if (isBlockedUrl(url)) {
+            Toast.makeText(this, "⛔ 2 Loss Lock Active! Cooe03 band hai.", Toast.LENGTH_LONG).show();
             return;
         }
         webView.loadUrl(url);
@@ -164,7 +186,7 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     lockOverlay.setVisibility(View.GONE);
                     boolean tBlock = now < tradeUntil;
-                    String tText = tBlock ? " | 🔒 Cooe03 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
+                    String tText = tBlock ? " | 🔒 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
                     statusBanner.setText(String.format(Locale.getDefault(),
                         "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL(30%%): ₹%.2f | Loss: %d/2%s",
                         curr, peak, peak * 0.70f, losses, tText));
