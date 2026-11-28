@@ -154,7 +154,7 @@ public class MainActivity extends AppCompatActivity {
                     boolean tBlock = now < tradeUntil;
                     String tText = tBlock ? " | 🔒 Cooe03 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
                     statusBanner.setText(String.format(Locale.getDefault(),
-                        "💰 Bal: ₹%.0f | Peak: ₹%.0f | SL(30%%): ₹%.0f | Loss: %d/2%s",
+                        "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL(30%%): ₹%.2f | Loss: %d/2%s",
                         curr, peak, peak * 0.70f, losses, tText));
                 }
                 handler.postDelayed(this, 1000);
