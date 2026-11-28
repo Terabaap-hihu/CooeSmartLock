@@ -132,16 +132,6 @@ public class MainActivity extends AppCompatActivity {
         urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
-            if (q.equalsIgnoreCase("testloss")) {
-                prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + 30000).apply();
-                webView.loadUrl("https://google.com");
-                Toast.makeText(this, "TEST: 30-Sec Cooe03 Lock Chalu!", Toast.LENGTH_LONG).show();
-                return true;
-            }
-            if (q.equalsIgnoreCase("testsl")) {
-                prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + 30000).apply();
-                return true;
-            }
             if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com/search?q=" + q;
             loadSmartUrl(q);
             return true;
@@ -154,7 +144,6 @@ public class MainActivity extends AppCompatActivity {
     private boolean isBlockedUrl(String url) {
         if (url == null) return false;
         String low = url.toLowerCase();
-        // Agar lock active hai aur URL Google Search nahi hai, aur usmein 'cooe' ya 'luckyhit' hai toh block karein
         boolean isGoogleSearch = low.startsWith("https://google.com/search");
         return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
     }
