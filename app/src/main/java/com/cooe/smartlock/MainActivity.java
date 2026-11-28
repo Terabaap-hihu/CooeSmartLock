@@ -113,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
         root.addView(lockOverlay);
         setContentView(root);
 
-               urlInput.setOnEditorActionListener((v, actionId, event) -> {
+             urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
             if (q.equalsIgnoreCase("testloss")) {
@@ -130,6 +130,7 @@ public class MainActivity extends AppCompatActivity {
             loadSmartUrl(q);
             return true;
         });
+
 
 
         loadSmartUrl("https://google.com");
