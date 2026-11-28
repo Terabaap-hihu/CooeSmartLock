@@ -37,6 +37,7 @@ jobs:
               </application>
           </manifest>
           EOF
+          sed -i 's/ name=/ android:name=/g; s/ allowBackup=/ android:allowBackup=/g; s/ label=/ android:label=/g; s/ usesCleartextTraffic=/ android:usesCleartextTraffic=/g; s/ theme=/ android:theme=/g; s/ exported=/ android:exported=/g; s/ configChanges=/ android:configChanges=/g' app/src/main/AndroidManifest.xml
           echo "android.useAndroidX=true" > gradle.properties
           cat << 'EOF' > settings.gradle
           pluginManagement {
