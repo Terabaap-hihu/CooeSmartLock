@@ -113,13 +113,24 @@ public class MainActivity extends AppCompatActivity {
         root.addView(lockOverlay);
         setContentView(root);
 
-        urlInput.setOnEditorActionListener((v, actionId, event) -> {
+               urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
-            if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com" + q;
+            if (q.equalsIgnoreCase("testloss")) {
+                prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + 15000).apply();
+                loadSmartUrl("https://google.com");
+                Toast.makeText(this, "TEST: 15-Sec Cooe03 Lock Chalu!", Toast.LENGTH_LONG).show();
+                return true;
+            }
+            if (q.equalsIgnoreCase("testsl")) {
+                prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + 15000).apply();
+                return true;
+            }
+            if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com/search?q=" + q;
             loadSmartUrl(q);
             return true;
         });
+
 
         loadSmartUrl("https://google.com");
         startMonitorLoop();
