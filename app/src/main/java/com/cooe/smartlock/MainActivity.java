@@ -44,7 +44,6 @@ public class MainActivity extends AppCompatActivity {
         prefs = getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
         RiskTracker.checkDailyReset(prefs);
 
-        // 24/7 बैकग्राउंड पैटर्न स्कैनर सर्विस शुरू करें
         Intent svcIntent = new Intent(this, PatternService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(svcIntent);
@@ -57,7 +56,6 @@ public class MainActivity extends AppCompatActivity {
         mainLayout.setOrientation(LinearLayout.VERTICAL);
         mainLayout.setBackgroundColor(Color.parseColor("#14191e"));
 
-        // टॉप बार: बाईं तरफ Balance/SL स्टेटस और दाईं तरफ Notification ON/OFF स्विच
         LinearLayout topHeaderRow = new LinearLayout(this);
         topHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         topHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -86,7 +84,6 @@ public class MainActivity extends AppCompatActivity {
         topHeaderRow.addView(notifSwitch);
         mainLayout.addView(topHeaderRow);
 
-        // लाइव पैटर्न अलर्ट बैनर
         patternBanner = new TextView(this);
         patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
         patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
@@ -213,7 +210,6 @@ public class MainActivity extends AppCompatActivity {
                 float curr = prefs.getFloat("curr_bal", 0f);
                 int losses = prefs.getInt("loss_count", 0);
 
-                // पैटर्न स्टेटस अपडेट करें
                 String day = prefs.getString("pat_day", "Day");
                 String ser = prefs.getString("pat_series", "...");
                 String alert = prefs.getString("pat_alert", "");
@@ -230,3 +226,7 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 if (now < hardUntil) {
+                    lockOverlay.setVisibility(View.VISIBLE);
+                    lockReasonText.setText("🛑 30% TRAILING SL HIT!\n12 HOURS COMPLETE LOCK");
+                    lockTimerText.setText(RiskTracker.formatTime(hardUntil - now));
+                } else {
