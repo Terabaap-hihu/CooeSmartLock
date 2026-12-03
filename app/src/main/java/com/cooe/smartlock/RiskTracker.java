@@ -13,7 +13,6 @@ import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
@@ -21,16 +20,14 @@ import java.util.TimeZone;
 public class RiskTracker {
     public static final long LOCK_2LOSS_MS = 120L * 60 * 1000;
     public static final long LOCK_30SL_MS = 12L * 60 * 60 * 1000;
-
-    // आपका डमी अकाउंट टोकन और API URL (30-Sec Live Records)
     public static final String DUMMY_TOKEN = "Token c2eb0238f9b5bdd99a2e07c39fd4fe0b9ea1936d";
     public static final String RECORDS_API = "https://cooe03.in";
 
     public static class PatternRule {
-        public final int[] seq;       // पैटर्न अंक (जैसे {2, 1, 5})
-        public final int[] leftAllow; // पहले अंक के ठीक बाएं आने वाले मान्य अंक
-        public final int target;      // अगला संभावित अंक
-        public final String record;   // पास रिकॉर्ड (जैसे "5/5")
+        public final int[] seq;
+        public final int[] leftAllow;
+        public final int target;
+        public final String record;
 
         public PatternRule(int[] seq, int[] leftAllow, int target, String record) {
             this.seq = seq;
@@ -52,14 +49,13 @@ public class RiskTracker {
     public static class ScanResult {
         public String dayName;
         public String liveSeries;
-        public String matchAlert; // खाली अगर कोई मैच नहीं, वरना अलर्ट टेक्स्ट
+        public String matchAlert;
         public int scannedCount;
     }
 
-    // 1. सुबह 5:30 AM के हिसाब से दिन और कट-ऑफ टाइम निकालना
     public static Calendar getAdjustedCalendar() {
         Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"));
-        cal.add(Calendar.MINUTE, -330); // 5 घंटे 30 मिनट पीछे ले जाएं
+        cal.add(Calendar.MINUTE, -330);
         return cal;
     }
 
@@ -69,7 +65,7 @@ public class RiskTracker {
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
-        cal.add(Calendar.MINUTE, 330); // वापस आज सुबह 5:30 AM पर लाएं
+        cal.add(Calendar.MINUTE, 330);
         return cal.getTimeInMillis();
     }
 
@@ -93,7 +89,6 @@ public class RiskTracker {
         return String.format(Locale.getDefault(), "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60);
     }
 
-    // 2. सख्त दिन-वार पैटर्न लिस्ट (Strict Day-Only 28 Patterns)
     public static List<PatternRule> getRulesForDay(int dayOfWeek) {
         List<PatternRule> rules = new ArrayList<>();
         switch (dayOfWeek) {
@@ -120,7 +115,7 @@ public class RiskTracker {
                 rules.add(new PatternRule(new int[]{3, 1, 2}, new int[]{1}, 1, "4/4"));
                 rules.add(new PatternRule(new int[]{1, 3, 1, 2}, new int[]{1, 3, 5, 7}, 1, "4/4"));
                 rules.add(new PatternRule(new int[]{1, 3, 3, 1}, new int[]{1, 2, 5}, 1, "3/3"));
-                rules.add(new PatternRule(new int[]{2, 2, 3, 1}, null, 1, "3/3")); // पहले से 4-अंक लॉक
+                rules.add(new PatternRule(new int[]{2, 2, 3, 1}, null, 1, "3/3"));
                 break;
             case Calendar.THURSDAY:
                 rules.add(new PatternRule(new int[]{3, 1, 1, 1}, new int[]{1, 2, 3}, 1, "4/4"));
@@ -144,12 +139,10 @@ public class RiskTracker {
         return rules;
     }
 
-    // 3. डबल-कम्प्रेशन इंजन: R/B लिस्ट -> P/F -> फाइनल नंबर सीरीज
     public static List<Integer> compressRBtoNumbers(List<Character> rbList) {
         List<Integer> numbers = new ArrayList<>();
         if (rbList == null || rbList.size() < 3) return numbers;
 
-        // स्टेप A: लगातार एक जैसे रंगों के रन्स (Runs) बनाएं
         class Run { char c; int len; Run(char c, int len) { this.c = c; this.len = len; } }
         List<Run> runs = new ArrayList<>();
         char cur = rbList.get(0);
@@ -163,9 +156,7 @@ public class RiskTracker {
                 count = 1;
             }
         }
-        // ध्यान दें: सबसे आखिरी अधूरा रन (count) जानबूझकर नहीं जोड़ा गया क्योंकि रंग अभी बदला नहीं है!
 
-        // स्टेप B: पहला कम्प्रेशन (Single Ignore + Zig-Zag Plus Rule) -> P / F
         List<Character> pfList = new ArrayList<>();
         int chainSum = 0;
         for (int i = 0; i < runs.size(); i++) {
@@ -174,14 +165,11 @@ public class RiskTracker {
                 boolean prevBig = (i > 0 && runs.get(i - 1).len >= 2);
                 boolean nextBig = (i + 1 < runs.size() && runs.get(i + 1).len >= 2);
                 if (chainSum == 0 && prevBig && nextBig) {
-                    // दो बड़े ग्रुपों के बीच फँसा अकेला R/B -> इग्नोर!
                     continue;
                 } else {
-                    // ज़िग-ज़ैग चेन -> आपस में जुड़ेगा
                     chainSum += 1;
                 }
             } else {
-                // बड़ा ग्रुप (>=2) मिला
                 int total = chainSum + r.len;
                 chainSum = 0;
                 pfList.add((total % 2 == 0) ? 'P' : 'F');
@@ -190,7 +178,6 @@ public class RiskTracker {
 
         if (pfList.size() < 2) return numbers;
 
-        // स्टेप C: दूसरा कम्प्रेशन (P/F से नंबर सीरीज, आखिरी अधूरा P/F छोड़कर)
         char curPF = pfList.get(0);
         int pfCount = 1;
         for (int i = 1; i < pfList.size(); i++) {
@@ -204,8 +191,6 @@ public class RiskTracker {
         }
         return numbers;
     }
-
-    // 4. API से डेटा लाकर आज के दिन के पैटर्न स्कैन करना
     public static ScanResult fetchAndScan() {
         ScanResult out = new ScanResult();
         Calendar adjCal = getAdjustedCalendar();
@@ -219,3 +204,195 @@ public class RiskTracker {
         try {
             URL url = new URL(RECORDS_API + System.currentTimeMillis());
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Authorization", DUMMY_TOKEN);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+
+            if (conn.getResponseCode() == 200) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+
+                JSONObject root = new JSONObject(sb.toString());
+                JSONArray arr = root.optJSONArray("queryset");
+                if (arr == null) arr = root.optJSONArray("data");
+
+                if (arr != null && arr.length() > 0) {
+                    long start530 = getToday530AMMillis();
+                    List<Character> rbChronological = new ArrayList<>();
+
+                    for (int i = arr.length() - 1; i >= 0; i--) {
+                        JSONObject item = arr.getJSONObject(i);
+                        long ts = parseTimestamp(item);
+                        if (ts > 0 && ts < start530) continue;
+
+                        if (item.optBoolean("is_red_win", false)) {
+                            rbChronological.add('R');
+                        } else if (item.optBoolean("is_black_win", false)) {
+                            rbChronological.add('B');
+                        }
+                    }
+
+                    List<Integer> nums = compressRBtoNumbers(rbChronological);
+                    if (!nums.isEmpty()) {
+                        StringBuilder ser = new StringBuilder();
+                        int startIdx = Math.max(0, nums.size() - 8);
+                        for (int k = startIdx; k < nums.size(); k++) {
+                            if (k > startIdx) ser.append("-");
+                            ser.append(nums.get(k));
+                        }
+                        out.liveSeries = ser.toString();
+
+                        for (PatternRule rule : rules) {
+                            int len = rule.seq.length;
+                            if (nums.size() >= len) {
+                                boolean match = true;
+                                int offset = nums.size() - len;
+                                for (int j = 0; j < len; j++) {
+                                    if (nums.get(offset + j) != rule.seq[j]) {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                                if (match && rule.leftAllow != null) {
+                                    if (offset == 0) {
+                                        match = false;
+                                    } else {
+                                        int leftVal = nums.get(offset - 1);
+                                        boolean leftOk = false;
+                                        for (int allowed : rule.leftAllow) {
+                                            if (leftVal == allowed) { leftOk = true; break; }
+                                        }
+                                        match = leftOk;
+                                    }
+                                }
+                                if (match) {
+                                    out.matchAlert = "🔥 MATCH [" + out.dayName + "]: " + rule.getPatternString()
+                                            + " ➔ NEXT: " + rule.target + " (" + rule.record + " Pass)";
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            out.liveSeries = "Syncing...";
+        }
+        return out;
+    }
+
+    private static long parseTimestamp(JSONObject item) {
+        try {
+            String[] keys = {"created_at", "create_time", "end_time", "time"};
+            for (String k : keys) {
+                if (item.has(k)) {
+                    Object val = item.get(k);
+                    if (val instanceof Number) {
+                        long v = ((Number) val).longValue();
+                        return v < 100000000000L ? v * 1000L : v;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    public static String getTrackerJS() {
+        return "(function(){" +
+            "if(window._cooeInjected)return; window._cooeInjected=true;" +
+            "setInterval(function(){" +
+            "  let els = document.querySelectorAll('span, div, p, b, strong');" +
+            "  for(let el of els){" +
+            "    if(el.children.length === 0){" +
+            "      let t = (el.innerText || '').trim();" +
+            "      let m = t.match(/^₹\\s*([0-9,]+(?:\\.[0-9]+)?)$/);" +
+            "      if(m){" +
+            "        let val = parseFloat(m[1].replace(/,/g,''));" +
+            "        if(!isNaN(val) && val >= 0){ AndroidBridge.onBalanceUpdate(val); break; }" +
+            "      }" +
+            "    }" +
+            "  }" +
+            "}, 1500);" +
+            "let curBet = null;" +
+            "function parseBet(raw){" +
+            "  try{" +
+            "    let d = raw.trim().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));" +
+            "    let a = +(d.amount||d.money||d.bet_amount||d.total_amount||d.price||0);" +
+            "    let sel = String(d.color||d.select||d.selection||d.bet_type||d.type||'').toUpperCase();" +
+            "    let c = ['R','RED','1','TRUE','BIG'].includes(sel)?'RED':(['B','BLACK','2','FALSE','SMALL'].includes(sel)?'BLACK':'');" +
+            "    if(a>0 && c) curBet = {p:String(d.period||d.issue||''), c:c};" +
+            "  }catch(e){}" +
+            "}" +
+            "function checkRes(data){" +
+            "  let list = data?.queryset || data?.data || (Array.isArray(data)?data:[]);" +
+            "  if(!list.length || !curBet) return;" +
+            "  let rec = curBet.p ? list.find(x=>String(x.period||x.issue||'')===curBet.p) : list[0];" +
+            "  if(!rec) return;" +
+            "  let win = rec.is_red_win===true?'RED':(rec.is_black_win===true?'BLACK':'');" +
+            "  if(!win) return;" +
+            "  let isWin = (curBet.c === win); curBet = null;" +
+            "  AndroidBridge.onTradeResult(isWin);" +
+            "}" +
+            "const oFetch = window.fetch;" +
+            "window.fetch = async function(...args){" +
+            "  let u = String(args[0]?.url || args[0] || '');" +
+            "  if(args[1]?.body) parseBet(String(args[1].body));" +
+            "  const res = await oFetch.apply(this, args);" +
+            "  if(u.match(/luckyhit|records/i)) res.clone().json().then(checkRes).catch(()=>{});" +
+            "  return res;" +
+            "};" +
+            "const oOpen = XMLHttpRequest.prototype.open, oSend = XMLHttpRequest.prototype.send;" +
+            "XMLHttpRequest.prototype.open = function(m, u) { this._u = String(u || ''); return oOpen.apply(this, arguments); };" +
+            "XMLHttpRequest.prototype.send = function(b) {" +
+            "  if (b) parseBet(String(b));" +
+            "  this.addEventListener('load', () => { if (this._u?.match(/luckyhit|records/i)) try { checkRes(JSON.parse(this.responseText)); } catch (e) {} });" +
+            "  return oSend.apply(this, arguments);" +
+            "};" +
+            "})();";
+    }
+
+    public static class Bridge {
+        private final Activity act;
+        private final SharedPreferences prefs;
+        private final WebView webView;
+
+        public Bridge(Activity act, SharedPreferences prefs, WebView webView) {
+            this.act = act;
+            this.prefs = prefs;
+            this.webView = webView;
+        }
+
+        @JavascriptInterface
+        public void onBalanceUpdate(float bal) {
+            act.runOnUiThread(() -> {
+                if (isHardLocked(prefs)) return;
+                float peak = prefs.getFloat("peak_bal", 0f);
+                if (bal > peak) {
+                    peak = bal;
+                    prefs.edit().putFloat("peak_bal", peak).apply();
+                }
+                prefs.edit().putFloat("curr_bal", bal).apply();
+                if (peak >= 1f && bal <= (peak * 0.70f)) {
+                    prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS).apply();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onTradeResult(boolean isWin) {
+            act.runOnUiThread(() -> {
+                int losses = isWin ? 0 : prefs.getInt("loss_count", 0) + 1;
+                prefs.edit().putInt("loss_count", losses).apply();
+                if (losses >= 2) {
+                    prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + LOCK_2LOSS_MS).putInt("loss_count", 0).apply();
+                    webView.loadUrl("https://google.com");
+                }
+            });
+        }
+    }
+}
