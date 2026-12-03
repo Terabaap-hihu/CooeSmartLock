@@ -1,8 +1,3 @@
----
-
-### फाइल 2: `PatternService.java` (नई फाइल बनाएं — बैकग्राउंड ट्रैकिंग और नोटिफिकेशन के लिए)
-
-```java
 package com.cooe.smartlock;
 
 import android.app.Notification;
@@ -41,7 +36,10 @@ public class PatternService extends Service {
                     .putInt("pat_count", res.scannedCount)
                     .apply();
 
-                if (!res.matchAlert.isEmpty() && !res.matchAlert.equals(lastNotifiedAlert)) {
+                // चेक करें कि यूजर ने नोटिफिकेशन स्विच ON रखा है या नहीं (डिफ़ॉल्ट ON रहेगा)
+                boolean isNotifEnabled = prefs.getBoolean("notif_enabled", true);
+
+                if (isNotifEnabled && !res.matchAlert.isEmpty() && !res.matchAlert.equals(lastNotifiedAlert)) {
                     lastNotifiedAlert = res.matchAlert;
                     sendHighAlert(res.matchAlert);
                 } else if (res.matchAlert.isEmpty()) {
