@@ -228,3 +228,72 @@ public class MainActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) {
+                NotificationChannel ch = new NotificationChannel("cooe_pat_alert", "Pattern Alerts", NotificationManager.IMPORTANCE_HIGH);
+                ch.enableVibration(true);
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
+
+    private void pushNotification(String msg) {
+        Intent i = new Intent(this, MainActivity.class);
+        PendingIntent pi = PendingIntent.getActivity(this, 1, i, PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new NotificationCompat.Builder(this, "cooe_pat_alert")
+                .setContentTitle("🔥 100% PATTERN LOCKED!")
+                .setContentText(msg)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(Notification.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build();
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify((int) System.currentTimeMillis(), n);
+    }
+
+    private boolean isBlockedUrl(String url) {
+        if (url == null) return false;
+        String low = url.toLowerCase();
+        boolean isGoogleSearch = low.startsWith("https://google.com");
+        return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
+    }
+
+    private void loadSmartUrl(String url) {
+        if (RiskTracker.isHardLocked(prefs)) return;
+        if (isBlockedUrl(url)) {
+            Toast.makeText(this, "⛔ 2 Loss Lock Active! Cooe03 band hai.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        webView.loadUrl(url);
+    }
+
+    private void startMonitorLoop() {
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                RiskTracker.checkDailyReset(prefs);
+                long now = System.currentTimeMillis();
+                long hardUntil = prefs.getLong("hard_lock_until", 0);
+                long tradeUntil = prefs.getLong("trade_lock_until", 0);
+                float peak = prefs.getFloat("peak_bal", 0f);
+                float curr = prefs.getFloat("curr_bal", 0f);
+                int losses = prefs.getInt("loss_count", 0);
+
+                if (now < hardUntil) {
+                    lockOverlay.setVisibility(View.VISIBLE);
+                    lockReasonText.setText("🛑 30% TRAILING SL HIT!\n12 HOURS COMPLETE LOCK");
+                    lockTimerText.setText(RiskTracker.formatTime(hardUntil - now));
+                } else {
+                    lockOverlay.setVisibility(View.GONE);
+                    boolean tBlock = now < tradeUntil;
+                    String tText = tBlock ? " | 🔒 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
+                    statusBanner.setText(String.format(Locale.getDefault(),
+                        "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL: ₹%.2f | Loss: %d/2%s",
+                        curr, peak, peak * 0.70f, losses, tText));
+                }
+                handler.postDelayed(this, 1000);
+            }
+        }, 1000);
+    }
+}
