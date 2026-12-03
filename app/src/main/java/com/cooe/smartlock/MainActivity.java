@@ -2,9 +2,11 @@ package com.cooe.smartlock;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,6 +22,7 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
@@ -28,7 +31,8 @@ import java.util.Locale;
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private EditText urlInput;
-    private TextView statusBanner, lockTimerText, lockReasonText;
+    private TextView statusBanner, patternBanner, lockTimerText, lockReasonText;
+    private Switch notifSwitch;
     private LinearLayout lockOverlay;
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -40,23 +44,63 @@ public class MainActivity extends AppCompatActivity {
         prefs = getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
         RiskTracker.checkDailyReset(prefs);
 
+        // 24/7 बैकग्राउंड पैटर्न स्कैनर सर्विस शुरू करें
+        Intent svcIntent = new Intent(this, PatternService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svcIntent);
+        } else {
+            startService(svcIntent);
+        }
+
         FrameLayout root = new FrameLayout(this);
         LinearLayout mainLayout = new LinearLayout(this);
         mainLayout.setOrientation(LinearLayout.VERTICAL);
         mainLayout.setBackgroundColor(Color.parseColor("#14191e"));
 
+        // टॉप बार: बाईं तरफ Balance/SL स्टेटस और दाईं तरफ Notification ON/OFF स्विच
+        LinearLayout topHeaderRow = new LinearLayout(this);
+        topHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        topHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+        topHeaderRow.setPadding(16, 10, 16, 4);
+
         statusBanner = new TextView(this);
         statusBanner.setTextColor(Color.parseColor("#00cec9"));
-        statusBanner.setPadding(16, 12, 16, 8);
-        statusBanner.setTextSize(12);
-        mainLayout.addView(statusBanner);
+        statusBanner.setTextSize(11);
+        topHeaderRow.addView(statusBanner, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        notifSwitch = new Switch(this);
+        boolean isNotifOn = prefs.getBoolean("notif_enabled", true);
+        notifSwitch.setChecked(isNotifOn);
+        notifSwitch.setText(isNotifOn ? "🔔 ON " : "🔕 OFF ");
+        notifSwitch.setTextColor(isNotifOn ? Color.parseColor("#2ed573") : Color.parseColor("#ff6b81"));
+        notifSwitch.setTextSize(11);
+
+        notifSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            prefs.edit().putBoolean("notif_enabled", isChecked).apply();
+            notifSwitch.setText(isChecked ? "🔔 ON " : "🔕 OFF ");
+            notifSwitch.setTextColor(isChecked ? Color.parseColor("#2ed573") : Color.parseColor("#ff6b81"));
+            Toast.makeText(MainActivity.this,
+                isChecked ? "🔔 Pattern Notifications ON" : "🔕 Pattern Notifications OFF",
+                Toast.LENGTH_SHORT).show();
+        });
+        topHeaderRow.addView(notifSwitch);
+        mainLayout.addView(topHeaderRow);
+
+        // लाइव पैटर्न अलर्ट बैनर
+        patternBanner = new TextView(this);
+        patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
+        patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
+        patternBanner.setPadding(16, 8, 16, 8);
+        patternBanner.setTextSize(12);
+        patternBanner.setText("⏳ Starting Pattern Engine...");
+        mainLayout.addView(patternBanner);
 
         urlInput = new EditText(this);
         urlInput.setHint("Search Google or type URL...");
         urlInput.setTextColor(Color.WHITE);
         urlInput.setHintTextColor(Color.GRAY);
         urlInput.setSingleLine(true);
-        urlInput.setPadding(20, 16, 20, 16);
+        urlInput.setPadding(20, 14, 20, 14);
         urlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
         mainLayout.addView(urlInput);
 
@@ -132,7 +176,7 @@ public class MainActivity extends AppCompatActivity {
         urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
-            if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com/search?q=" + q;
+            if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com" + q;
             loadSmartUrl(q);
             return true;
         });
@@ -144,7 +188,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean isBlockedUrl(String url) {
         if (url == null) return false;
         String low = url.toLowerCase();
-        boolean isGoogleSearch = low.startsWith("https://google.com/search");
+        boolean isGoogleSearch = low.startsWith("https://google.com");
         return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
     }
 
@@ -161,6 +205,7 @@ public class MainActivity extends AppCompatActivity {
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                RiskTracker.checkDailyReset(prefs);
                 long now = System.currentTimeMillis();
                 long hardUntil = prefs.getLong("hard_lock_until", 0);
                 long tradeUntil = prefs.getLong("trade_lock_until", 0);
@@ -168,20 +213,20 @@ public class MainActivity extends AppCompatActivity {
                 float curr = prefs.getFloat("curr_bal", 0f);
                 int losses = prefs.getInt("loss_count", 0);
 
-                if (now < hardUntil) {
-                    lockOverlay.setVisibility(View.VISIBLE);
-                    lockReasonText.setText("🛑 30% TRAILING SL HIT!\n12 HOURS COMPLETE LOCK");
-                    lockTimerText.setText(RiskTracker.formatTime(hardUntil - now));
+                // पैटर्न स्टेटस अपडेट करें
+                String day = prefs.getString("pat_day", "Day");
+                String ser = prefs.getString("pat_series", "...");
+                String alert = prefs.getString("pat_alert", "");
+                int pCount = prefs.getInt("pat_count", 0);
+
+                if (!alert.isEmpty()) {
+                    patternBanner.setBackgroundColor(Color.parseColor("#00b894"));
+                    patternBanner.setTextColor(Color.BLACK);
+                    patternBanner.setText(alert + " | Series: " + ser);
                 } else {
-                    lockOverlay.setVisibility(View.GONE);
-                    boolean tBlock = now < tradeUntil;
-                    String tText = tBlock ? " | 🔒 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
-                    statusBanner.setText(String.format(Locale.getDefault(),
-                        "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL(30%%): ₹%.2f | Loss: %d/2%s",
-                        curr, peak, peak * 0.70f, losses, tText));
+                    patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
+                    patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
+                    patternBanner.setText("📅 " + day + " (5:30AM) | Live: " + ser + " | Active Rules: " + pCount);
                 }
-                handler.postDelayed(this, 1000);
-            }
-        }, 1000);
-    }
-}
+
+                if (now < hardUntil) {
