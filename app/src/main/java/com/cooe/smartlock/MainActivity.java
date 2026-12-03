@@ -230,3 +230,15 @@ public class MainActivity extends AppCompatActivity {
                     lockReasonText.setText("🛑 30% TRAILING SL HIT!\n12 HOURS COMPLETE LOCK");
                     lockTimerText.setText(RiskTracker.formatTime(hardUntil - now));
                 } else {
+                    lockOverlay.setVisibility(View.GONE);
+                    boolean tBlock = now < tradeUntil;
+                    String tText = tBlock ? " | 🔒 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
+                    statusBanner.setText(String.format(Locale.getDefault(),
+                        "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL: ₹%.2f | Loss: %d/2%s",
+                        curr, peak, peak * 0.70f, losses, tText));
+                }
+                handler.postDelayed(this, 1000);
+            }
+        }, 1000);
+    }
+}
