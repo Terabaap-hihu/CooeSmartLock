@@ -1,9 +1,15 @@
 package com.cooe.smartlock;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Build;
@@ -26,7 +32,12 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
@@ -36,6 +47,8 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout lockOverlay;
     private SharedPreferences prefs;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService apiExecutor = Executors.newSingleThreadExecutor();
+    private String lastAlertSent = "";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -43,12 +56,12 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
         RiskTracker.checkDailyReset(prefs);
+        createAlertChannel();
 
-        Intent svcIntent = new Intent(this, PatternService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svcIntent);
-        } else {
-            startService(svcIntent);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
+            }
         }
 
         FrameLayout root = new FrameLayout(this);
@@ -89,7 +102,7 @@ public class MainActivity extends AppCompatActivity {
         patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
         patternBanner.setPadding(16, 8, 16, 8);
         patternBanner.setTextSize(12);
-        patternBanner.setText("⏳ Starting Pattern Engine...");
+        patternBanner.setText("⏳ Connecting to Cooe API...");
         mainLayout.addView(patternBanner);
 
         urlInput = new EditText(this);
@@ -180,65 +193,38 @@ public class MainActivity extends AppCompatActivity {
 
         loadSmartUrl("https://google.com");
         startMonitorLoop();
+        startDirectApiScanner();
     }
 
-    private boolean isBlockedUrl(String url) {
-        if (url == null) return false;
-        String low = url.toLowerCase();
-        boolean isGoogleSearch = low.startsWith("https://google.com");
-        return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
-    }
-
-    private void loadSmartUrl(String url) {
-        if (RiskTracker.isHardLocked(prefs)) return;
-        if (isBlockedUrl(url)) {
-            Toast.makeText(this, "⛔ 2 Loss Lock Active! Cooe03 band hai.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        webView.loadUrl(url);
-    }
-
-    private void startMonitorLoop() {
-        handler.postDelayed(new Runnable() {
+    private void startDirectApiScanner() {
+        handler.post(new Runnable() {
             @Override
             public void run() {
-                RiskTracker.checkDailyReset(prefs);
-                long now = System.currentTimeMillis();
-                long hardUntil = prefs.getLong("hard_lock_until", 0);
-                long tradeUntil = prefs.getLong("trade_lock_until", 0);
-                float peak = prefs.getFloat("peak_bal", 0f);
-                float curr = prefs.getFloat("curr_bal", 0f);
-                int losses = prefs.getInt("loss_count", 0);
-
-                String day = prefs.getString("pat_day", "Day");
-                String ser = prefs.getString("pat_series", "...");
-                String alert = prefs.getString("pat_alert", "");
-                int pCount = prefs.getInt("pat_count", 0);
-
-                if (!alert.isEmpty()) {
-                    patternBanner.setBackgroundColor(Color.parseColor("#00b894"));
-                    patternBanner.setTextColor(Color.BLACK);
-                    patternBanner.setText(alert + " | Series: " + ser);
-                } else {
-                    patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
-                    patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
-                    patternBanner.setText("📅 " + day + " (5:30AM) | Live: " + ser + " | Active Rules: " + pCount);
-                }
-
-                if (now < hardUntil) {
-                    lockOverlay.setVisibility(View.VISIBLE);
-                    lockReasonText.setText("🛑 30% TRAILING SL HIT!\n12 HOURS COMPLETE LOCK");
-                    lockTimerText.setText(RiskTracker.formatTime(hardUntil - now));
-                } else {
-                    lockOverlay.setVisibility(View.GONE);
-                    boolean tBlock = now < tradeUntil;
-                    String tText = tBlock ? " | 🔒 Lock: " + RiskTracker.formatTime(tradeUntil - now) : "";
-                    statusBanner.setText(String.format(Locale.getDefault(),
-                        "💰 Bal: ₹%.2f | Peak: ₹%.2f | SL: ₹%.2f | Loss: %d/2%s",
-                        curr, peak, peak * 0.70f, losses, tText));
-                }
-                handler.postDelayed(this, 1000);
+                apiExecutor.execute(() -> {
+                    RiskTracker.ScanResult res = RiskTracker.fetchAndScan();
+                    runOnUiThread(() -> {
+                        if (!res.matchAlert.isEmpty()) {
+                            patternBanner.setBackgroundColor(Color.parseColor("#00b894"));
+                            patternBanner.setTextColor(Color.BLACK);
+                            patternBanner.setText(res.matchAlert + " | Series: " + res.liveSeries);
+                            if (prefs.getBoolean("notif_enabled", true) && !res.matchAlert.equals(lastAlertSent)) {
+                                lastAlertSent = res.matchAlert;
+                                pushNotification(res.matchAlert);
+                            }
+                        } else {
+                            lastAlertSent = "";
+                            patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
+                            patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
+                            patternBanner.setText("📅 " + res.dayName + " (5:30AM) | Live: " + res.liveSeries + " | Rules: " + res.scannedCount);
+                        }
+                    });
+                });
+                handler.postDelayed(this, 8000);
             }
-        }, 1000);
+        });
     }
-}
+
+    private void createAlertChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
