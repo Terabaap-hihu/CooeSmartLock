@@ -194,6 +194,13 @@ public class MainActivity extends AppCompatActivity {
         loadSmartUrl("https://google.com");
         startMonitorLoop();
         startDirectApiScanner();
+                Intent svc = new Intent(this, PatternService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svc);
+        } else {
+            startService(svc);
+        }
+
     }
 
     private void startDirectApiScanner() {
