@@ -60,7 +60,7 @@ public class PatternService extends Service {
                     SharedPreferences prefs = getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
                     if (!prefs.getBoolean("notif_enabled", true)) return;
 
-                    RiskTracker.ScanResult res = RiskTracker.fetchAndScan();
+                    RiskTracker.ScanResult res = RiskTracker.fetchAndScan(PatternService.this);
                     if (res != null && !res.matchAlert.isEmpty()) {
                         if (!res.matchAlert.equals(lastAlert)) {
                             lastAlert = res.matchAlert;
