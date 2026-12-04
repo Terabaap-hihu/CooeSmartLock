@@ -208,7 +208,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void run() {
                 apiExecutor.execute(() -> {
-                    RiskTracker.ScanResult res = RiskTracker.fetchAndScan();
+                    RiskTracker.ScanResult res = RiskTracker.fetchAndScan(MainActivity.this);
                     runOnUiThread(() -> {
                         if (!res.matchAlert.isEmpty()) {
                             patternBanner.setBackgroundColor(Color.parseColor("#00b894"));
