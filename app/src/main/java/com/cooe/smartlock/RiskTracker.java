@@ -28,6 +28,12 @@ public class RiskTracker {
     public static final String DOMAIN = "https://cooe03.in";
     public static final String SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyH0arSknP1e9nSvsTZtr80oAIaL6myuQZE0yib13tz9DhyBTZNA2RBroYpqvieH5Tqzg/exec";
 
+    // Google Sheet क्लाउड इतिहास कैश (बिना फोन स्टोरेज खर्च किए)
+    private static List<Character> cachedSheetRB = new ArrayList<>();
+    private static String cachedSheetDay = "";
+    private static long lastSheetSyncMs = 0L;
+    private static boolean isSyncingSheet = false;
+
     public static class PatternRule {
         public final int[] seq;
         public final int[] leftAllow;
@@ -200,6 +206,90 @@ public class RiskTracker {
         }
         return numbers;
     }
+    private static void triggerSheetHistorySync(final String todayPrefix) {
+        if (!todayPrefix.equals(cachedSheetDay)) {
+            cachedSheetDay = todayPrefix;
+            cachedSheetRB = new ArrayList<>();
+            lastSheetSyncMs = 0L;
+        }
+        long now = System.currentTimeMillis();
+        if (isSyncingSheet || (now - lastSheetSyncMs < 90000L && !cachedSheetRB.isEmpty())) {
+            return;
+        }
+        isSyncingSheet = true;
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(SHEET_WEBHOOK_URL);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setInstanceFollowRedirects(true);
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+
+                String body = "{\"action\":\"FETCH_HISTORY\"}";
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+
+                if (conn.getResponseCode() == 200) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    br.close();
+
+                    JSONObject json = new JSONObject(sb.toString());
+                    JSONArray arr = json.optJSONArray("rb");
+                    if (arr != null && arr.length() > 0) {
+                        List<Character> fresh = new ArrayList<>();
+                        for (int i = 0; i < arr.length(); i++) {
+                            String s = arr.optString(i, "");
+                            if (!s.isEmpty()) fresh.add(s.charAt(0));
+                        }
+                        if (todayPrefix.equals(cachedSheetDay)) {
+                            cachedSheetRB = fresh;
+                            lastSheetSyncMs = System.currentTimeMillis();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                isSyncingSheet = false;
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private static List<Character> mergeSheetAndLiveRB(List<Character> sheetRB, List<Character> liveRB) {
+        if (sheetRB == null || sheetRB.isEmpty()) return liveRB;
+        if (liveRB == null || liveRB.isEmpty()) return sheetRB;
+
+        int maxOverlap = Math.min(sheetRB.size(), liveRB.size());
+        for (int k = maxOverlap; k >= 3; k--) {
+            boolean match = true;
+            for (int i = 0; i < k; i++) {
+                if (!sheetRB.get(sheetRB.size() - k + i).equals(liveRB.get(i))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                List<Character> merged = new ArrayList<>(sheetRB);
+                for (int i = k; i < liveRB.size(); i++) {
+                    merged.add(liveRB.get(i));
+                }
+                return merged;
+            }
+        }
+        // यदि शीट 1 मिनट धीमी होने से आगे निकल गई हो तो भी पुराना हिस्सा सुरक्षित रखें
+        if (sheetRB.size() > liveRB.size()) {
+            return sheetRB;
+        }
+        return liveRB;
+    }
 
     public static ScanResult fetchAndScan(Context ctx) {
         ScanResult out = new ScanResult();
@@ -210,6 +300,9 @@ public class RiskTracker {
         out.scannedCount = rules.size();
         out.liveSeries = "Waiting...";
         out.matchAlert = "";
+
+        String todayPrefix = getTodayPeriodPrefix();
+        triggerSheetHistorySync(todayPrefix);
 
         HttpURLConnection conn = null;
         try {
@@ -243,9 +336,8 @@ public class RiskTracker {
                 }
 
                 if (arr != null && arr.length() > 0) {
-                    String todayPrefix = getTodayPeriodPrefix();
                     long start530 = getToday530AMMillis();
-                    List<Character> rbChronological = new ArrayList<>();
+                    List<Character> liveRB = new ArrayList<>();
 
                     for (int i = arr.length() - 1; i >= 0; i--) {
                         JSONObject item = arr.getJSONObject(i);
@@ -258,13 +350,16 @@ public class RiskTracker {
                         }
 
                         if (item.optBoolean("is_red_win", false)) {
-                            rbChronological.add('R');
+                            liveRB.add('R');
                         } else if (item.optBoolean("is_black_win", false)) {
-                            rbChronological.add('B');
+                            liveRB.add('B');
                         }
                     }
 
+                    // Google Sheet का पुराना इतिहास + Cooe Server का ताज़ा डेटा मर्ज करें
+                    List<Character> rbChronological = mergeSheetAndLiveRB(cachedSheetRB, liveRB);
                     List<Integer> nums = compressRBtoNumbers(rbChronological);
+
                     if (!nums.isEmpty()) {
                         StringBuilder ser = new StringBuilder();
                         int startIdx = Math.max(0, nums.size() - 8);
@@ -274,12 +369,10 @@ public class RiskTracker {
                         }
                         out.liveSeries = ser.toString();
 
-                        // 1. पहले चेक करें कि क्या कोई पिछला PENDING अलर्ट PASS या FAIL हुआ
                         if (ctx != null) {
                             resolvePendingAlertInSheet(ctx, todayPrefix, nums);
                         }
 
-                        // 2. अब नए पैटर्न की जांच करें
                         for (PatternRule rule : rules) {
                             int len = rule.seq.length;
                             if (nums.size() >= len) {
