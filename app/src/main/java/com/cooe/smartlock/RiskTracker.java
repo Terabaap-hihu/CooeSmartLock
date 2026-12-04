@@ -230,7 +230,6 @@ public class RiskTracker {
 
                 String rawJson = sb.toString().trim();
                 JSONArray arr = null;
-                JSONArray arr = null;
                 if (rawJson.startsWith("[")) {
                     arr = new JSONArray(rawJson);
                 } else {
