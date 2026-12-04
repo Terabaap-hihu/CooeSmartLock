@@ -230,3 +230,199 @@ public class RiskTracker {
 
                 String rawJson = sb.toString().trim();
                 JSONArray arr = null;
+                JSONArray arr = null;
+                if (rawJson.startsWith("[")) {
+                    arr = new JSONArray(rawJson);
+                } else {
+                    JSONObject root = new JSONObject(rawJson);
+                    arr = root.optJSONArray("queryset");
+                    if (arr == null) arr = root.optJSONArray("data");
+                }
+
+                if (arr != null && arr.length() > 0) {
+                    String todayPrefix = getTodayPeriodPrefix();
+                    long start530 = getToday530AMMillis();
+                    List<Character> rbChronological = new ArrayList<>();
+
+                    for (int i = arr.length() - 1; i >= 0; i--) {
+                        JSONObject item = arr.getJSONObject(i);
+                        String pStr = item.optString("period", item.optString("issue", ""));
+                        if (pStr.length() >= 8) {
+                            if (!pStr.startsWith(todayPrefix)) continue;
+                        } else {
+                            long ts = parseTimestamp(item);
+                            if (ts > 0 && ts < start530) continue;
+                        }
+
+                        if (item.optBoolean("is_red_win", false)) {
+                            rbChronological.add('R');
+                        } else if (item.optBoolean("is_black_win", false)) {
+                            rbChronological.add('B');
+                        }
+                    }
+
+                    List<Integer> nums = compressRBtoNumbers(rbChronological);
+                    if (!nums.isEmpty()) {
+                        StringBuilder ser = new StringBuilder();
+                        int startIdx = Math.max(0, nums.size() - 8);
+                        for (int k = startIdx; k < nums.size(); k++) {
+                            if (k > startIdx) ser.append("-");
+                            ser.append(nums.get(k));
+                        }
+                        out.liveSeries = ser.toString();
+
+                        for (PatternRule rule : rules) {
+                            int len = rule.seq.length;
+                            if (nums.size() >= len) {
+                                boolean match = true;
+                                int offset = nums.size() - len;
+                                for (int j = 0; j < len; j++) {
+                                    if (nums.get(offset + j) != rule.seq[j]) {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                                if (match && rule.leftAllow != null) {
+                                    if (offset == 0) {
+                                        match = false;
+                                    } else {
+                                        int leftVal = nums.get(offset - 1);
+                                        boolean leftOk = false;
+                                        for (int allowed : rule.leftAllow) {
+                                            if (leftVal == allowed) { leftOk = true; break; }
+                                        }
+                                        match = leftOk;
+                                    }
+                                }
+                                if (match) {
+                                    out.matchAlert = "🔥 MATCH [" + out.dayName + "]: " + rule.getPatternString()
+                                            + " ➔ NEXT: " + rule.target + " (" + rule.record + " Pass)";
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        out.liveSeries = "Building (" + rbChronological.size() + " R/B)";
+                    }
+                }
+            } else {
+                out.liveSeries = "HTTP " + code;
+            }
+        } catch (Exception e) {
+            out.liveSeries = "Net Err: " + e.getClass().getSimpleName();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    private static long parseTimestamp(JSONObject item) {
+        try {
+            String[] keys = {"created_at", "create_time", "end_time", "time"};
+            for (String k : keys) {
+                if (item.has(k)) {
+                    Object val = item.get(k);
+                    if (val instanceof Number) {
+                        long v = ((Number) val).longValue();
+                        return v < 100000000000L ? v * 1000L : v;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    public static String getTrackerJS() {
+        return "(function(){" +
+            "if(window._cooeInjected)return; window._cooeInjected=true;" +
+            "setInterval(function(){" +
+            "  let els = document.querySelectorAll('span, div, p, b, strong');" +
+            "  for(let el of els){" +
+            "    if(el.children.length === 0){" +
+            "      let t = (el.innerText || '').trim();" +
+            "      let m = t.match(/^₹\\s*([0-9,]+(?:\\.[0-9]+)?)$/);" +
+            "      if(m){" +
+            "        let val = parseFloat(m[1].replace(/,/g,''));" +
+            "        if(!isNaN(val) && val >= 0){ AndroidBridge.onBalanceUpdate(val); break; }" +
+            "      }" +
+            "    }" +
+            "  }" +
+            "}, 1500);" +
+            "let curBet = null;" +
+            "function parseBet(raw){" +
+            "  try{" +
+            "    let d = raw.trim().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));" +
+            "    let a = +(d.amount||d.money||d.bet_amount||d.total_amount||d.price||0);" +
+            "    let sel = String(d.color||d.select||d.selection||d.bet_type||d.type||'').toUpperCase();" +
+            "    let c = ['R','RED','1','TRUE','BIG'].includes(sel)?'RED':(['B','BLACK','2','FALSE','SMALL'].includes(sel)?'BLACK':'');" +
+            "    if(a>0 && c) curBet = {p:String(d.period||d.issue||''), c:c};" +
+            "  }catch(e){}" +
+            "}" +
+            "function checkRes(data){" +
+            "  let list = data?.queryset || data?.data || (Array.isArray(data)?data:[]);" +
+            "  if(!list.length || !curBet) return;" +
+            "  let rec = curBet.p ? list.find(x=>String(x.period||x.issue||'')===curBet.p) : list[0];" +
+            "  if(!rec) return;" +
+            "  let win = rec.is_red_win===true?'RED':(rec.is_black_win===true?'BLACK':'');" +
+            "  if(!win) return;" +
+            "  let isWin = (curBet.c === win); curBet = null;" +
+            "  AndroidBridge.onTradeResult(isWin);" +
+            "}" +
+            "const oFetch = window.fetch;" +
+            "window.fetch = async function(...args){" +
+            "  let u = String(args[0]?.url || args[0] || '');" +
+            "  if(args[1]?.body) parseBet(String(args[1].body));" +
+            "  const res = await oFetch.apply(this, args);" +
+            "  if(u.match(/luckyhit|records/i)) res.clone().json().then(checkRes).catch(()=>{});" +
+            "  return res;" +
+            "};" +
+            "const oOpen = XMLHttpRequest.prototype.open, oSend = XMLHttpRequest.prototype.send;" +
+            "XMLHttpRequest.prototype.open = function(m, u) { this._u = String(u || ''); return oOpen.apply(this, arguments); };" +
+            "XMLHttpRequest.prototype.send = function(b) {" +
+            "  if (b) parseBet(String(b));" +
+            "  this.addEventListener('load', () => { if (this._u?.match(/luckyhit|records/i)) try { checkRes(JSON.parse(this.responseText)); } catch (e) {} });" +
+            "  return oSend.apply(this, arguments);" +
+            "};" +
+            "})();";
+    }
+
+    public static class Bridge {
+        private final Activity act;
+        private final SharedPreferences prefs;
+        private final WebView webView;
+
+        public Bridge(Activity act, SharedPreferences prefs, WebView webView) {
+            this.act = act;
+            this.prefs = prefs;
+            this.webView = webView;
+        }
+
+        @JavascriptInterface
+        public void onBalanceUpdate(float bal) {
+            act.runOnUiThread(() -> {
+                if (isHardLocked(prefs)) return;
+                float peak = prefs.getFloat("peak_bal", 0f);
+                if (bal > peak) {
+                    peak = bal;
+                    prefs.edit().putFloat("peak_bal", peak).apply();
+                }
+                prefs.edit().putFloat("curr_bal", bal).apply();
+                if (peak >= 1f && bal <= (peak * 0.70f)) {
+                    prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS).apply();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onTradeResult(boolean isWin) {
+            act.runOnUiThread(() -> {
+                int losses = isWin ? 0 : prefs.getInt("loss_count", 0) + 1;
+                prefs.edit().putInt("loss_count", losses).apply();
+                if (losses >= 2) {
+                    prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + LOCK_2LOSS_MS).putInt("loss_count", 0).apply();
+                    webView.loadUrl("https://google.com");
+                }
+            });
+        }
+    }
+}
