@@ -159,6 +159,23 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
+                final float[] touchStartY = {0f};
+        webView.setOnTouchListener((v, event) -> {
+            switch (event.getAction()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    touchStartY[0] = event.getY();
+                    break;
+                case android.view.MotionEvent.ACTION_UP:
+                    float pullDistance = event.getY() - touchStartY[0];
+                    if (webView.getScrollY() == 0 && pullDistance > 220) {
+                        Toast.makeText(MainActivity.this, "🔄 Page Refreshing...", Toast.LENGTH_SHORT).show();
+                        webView.reload();
+                    }
+                    break;
+            }
+            return false;
+        });
+
         mainLayout.addView(webView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(mainLayout);
 
