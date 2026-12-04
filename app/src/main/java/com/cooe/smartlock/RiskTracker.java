@@ -20,6 +20,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.TreeMap;
 
 public class RiskTracker {
     public static final long LOCK_2LOSS_MS = 120L * 60 * 1000;
@@ -28,9 +29,10 @@ public class RiskTracker {
     public static final String DOMAIN = "https://cooe03.in";
     public static final String SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyH0arSknP1e9nSvsTZtr80oAIaL6myuQZE0yib13tz9DhyBTZNA2RBroYpqvieH5Tqzg/exec";
 
-    // Google Sheet क्लाउड इतिहास कैश (बिना फोन स्टोरेज खर्च किए)
+    // पीरियड-आधारित यूनिक मेमोरी (ताकि कोई भी राउंड दो बार न जुड़े)
+    private static final TreeMap<String, Character> livePeriodMap = new TreeMap<>();
     private static List<Character> cachedSheetRB = new ArrayList<>();
-    private static String cachedSheetDay = "";
+    private static String activeDayPrefix = "";
     private static long lastSheetSyncMs = 0L;
     private static boolean isSyncingSheet = false;
 
@@ -206,14 +208,18 @@ public class RiskTracker {
         }
         return numbers;
     }
-    private static void triggerSheetHistorySync(final String todayPrefix) {
-        if (!todayPrefix.equals(cachedSheetDay)) {
-            cachedSheetDay = todayPrefix;
+    private static synchronized void ensureDayState(String todayPrefix) {
+        if (!todayPrefix.equals(activeDayPrefix)) {
+            activeDayPrefix = todayPrefix;
+            livePeriodMap.clear();
             cachedSheetRB = new ArrayList<>();
             lastSheetSyncMs = 0L;
         }
+    }
+
+    private static void triggerSheetHistorySync(final String todayPrefix) {
         long now = System.currentTimeMillis();
-        if (isSyncingSheet || (now - lastSheetSyncMs < 90000L && !cachedSheetRB.isEmpty())) {
+        if (isSyncingSheet || (now - lastSheetSyncMs < 120000L && !cachedSheetRB.isEmpty())) {
             return;
         }
         isSyncingSheet = true;
@@ -249,7 +255,7 @@ public class RiskTracker {
                             String s = arr.optString(i, "");
                             if (!s.isEmpty()) fresh.add(s.charAt(0));
                         }
-                        if (todayPrefix.equals(cachedSheetDay)) {
+                        if (todayPrefix.equals(activeDayPrefix)) {
                             cachedSheetRB = fresh;
                             lastSheetSyncMs = System.currentTimeMillis();
                         }
@@ -263,35 +269,31 @@ public class RiskTracker {
         }).start();
     }
 
-    private static List<Character> mergeSheetAndLiveRB(List<Character> sheetRB, List<Character> liveRB) {
-        if (sheetRB == null || sheetRB.isEmpty()) return liveRB;
-        if (liveRB == null || liveRB.isEmpty()) return sheetRB;
+    private static List<Character> buildExactDailyRB(List<Character> sheetRB, List<Character> uniqueLiveRB) {
+        if (sheetRB == null || sheetRB.isEmpty()) return uniqueLiveRB;
+        if (uniqueLiveRB == null || uniqueLiveRB.isEmpty()) return sheetRB;
 
-        int maxOverlap = Math.min(sheetRB.size(), liveRB.size());
-        for (int k = maxOverlap; k >= 3; k--) {
+        int maxCheck = Math.min(sheetRB.size(), uniqueLiveRB.size());
+        for (int k = maxCheck; k >= 5; k--) {
             boolean match = true;
             for (int i = 0; i < k; i++) {
-                if (!sheetRB.get(sheetRB.size() - k + i).equals(liveRB.get(i))) {
+                if (!sheetRB.get(sheetRB.size() - k + i).equals(uniqueLiveRB.get(i))) {
                     match = false;
                     break;
                 }
             }
             if (match) {
-                List<Character> merged = new ArrayList<>(sheetRB);
-                for (int i = k; i < liveRB.size(); i++) {
-                    merged.add(liveRB.get(i));
+                List<Character> combined = new ArrayList<>(sheetRB);
+                for (int i = k; i < uniqueLiveRB.size(); i++) {
+                    combined.add(uniqueLiveRB.get(i));
                 }
-                return merged;
+                return combined;
             }
         }
-        // यदि शीट 1 मिनट धीमी होने से आगे निकल गई हो तो भी पुराना हिस्सा सुरक्षित रखें
-        if (sheetRB.size() > liveRB.size()) {
-            return sheetRB;
-        }
-        return liveRB;
+        return (uniqueLiveRB.size() >= sheetRB.size()) ? uniqueLiveRB : sheetRB;
     }
 
-    public static ScanResult fetchAndScan(Context ctx) {
+    public static synchronized ScanResult fetchAndScan(Context ctx) {
         ScanResult out = new ScanResult();
         Calendar adjCal = getAdjustedCalendar();
         int dayOfWeek = adjCal.get(Calendar.DAY_OF_WEEK);
@@ -302,6 +304,7 @@ public class RiskTracker {
         out.matchAlert = "";
 
         String todayPrefix = getTodayPeriodPrefix();
+        ensureDayState(todayPrefix);
         triggerSheetHistorySync(todayPrefix);
 
         HttpURLConnection conn = null;
@@ -337,27 +340,27 @@ public class RiskTracker {
 
                 if (arr != null && arr.length() > 0) {
                     long start530 = getToday530AMMillis();
-                    List<Character> liveRB = new ArrayList<>();
 
                     for (int i = arr.length() - 1; i >= 0; i--) {
                         JSONObject item = arr.getJSONObject(i);
-                        String pStr = item.optString("period", item.optString("issue", ""));
+                        String pStr = item.optString("period", item.optString("issue", "")).trim();
                         if (pStr.length() >= 8) {
                             if (!pStr.startsWith(todayPrefix)) continue;
                         } else {
                             long ts = parseTimestamp(item);
                             if (ts > 0 && ts < start530) continue;
+                            if (pStr.isEmpty()) pStr = String.valueOf(ts);
                         }
 
                         if (item.optBoolean("is_red_win", false)) {
-                            liveRB.add('R');
+                            livePeriodMap.put(pStr, 'R');
                         } else if (item.optBoolean("is_black_win", false)) {
-                            liveRB.add('B');
+                            livePeriodMap.put(pStr, 'B');
                         }
                     }
 
-                    // Google Sheet का पुराना इतिहास + Cooe Server का ताज़ा डेटा मर्ज करें
-                    List<Character> rbChronological = mergeSheetAndLiveRB(cachedSheetRB, liveRB);
+                    List<Character> uniqueLiveRB = new ArrayList<>(livePeriodMap.values());
+                    List<Character> rbChronological = buildExactDailyRB(cachedSheetRB, uniqueLiveRB);
                     List<Integer> nums = compressRBtoNumbers(rbChronological);
 
                     if (!nums.isEmpty()) {
