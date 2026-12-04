@@ -227,3 +227,302 @@ public class RiskTracker {
             int code = conn.getResponseCode();
             if (code == 200) {
                 BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+
+                String rawJson = sb.toString().trim();
+                JSONArray arr = null;
+                if (rawJson.startsWith("[")) {
+                    arr = new JSONArray(rawJson);
+                } else {
+                    JSONObject root = new JSONObject(rawJson);
+                    arr = root.optJSONArray("queryset");
+                    if (arr == null) arr = root.optJSONArray("data");
+                }
+
+                if (arr != null && arr.length() > 0) {
+                    String todayPrefix = getTodayPeriodPrefix();
+                    long start530 = getToday530AMMillis();
+                    List<Character> rbChronological = new ArrayList<>();
+
+                    for (int i = arr.length() - 1; i >= 0; i--) {
+                        JSONObject item = arr.getJSONObject(i);
+                        String pStr = item.optString("period", item.optString("issue", ""));
+                        if (pStr.length() >= 8) {
+                            if (!pStr.startsWith(todayPrefix)) continue;
+                        } else {
+                            long ts = parseTimestamp(item);
+                            if (ts > 0 && ts < start530) continue;
+                        }
+
+                        if (item.optBoolean("is_red_win", false)) {
+                            rbChronological.add('R');
+                        } else if (item.optBoolean("is_black_win", false)) {
+                            rbChronological.add('B');
+                        }
+                    }
+
+                    List<Integer> nums = compressRBtoNumbers(rbChronological);
+                    if (!nums.isEmpty()) {
+                        StringBuilder ser = new StringBuilder();
+                        int startIdx = Math.max(0, nums.size() - 8);
+                        for (int k = startIdx; k < nums.size(); k++) {
+                            if (k > startIdx) ser.append("-");
+                            ser.append(nums.get(k));
+                        }
+                        out.liveSeries = ser.toString();
+
+                        // 1. पहले चेक करें कि क्या कोई पिछला PENDING अलर्ट PASS या FAIL हुआ
+                        if (ctx != null) {
+                            resolvePendingAlertInSheet(ctx, todayPrefix, nums);
+                        }
+
+                        // 2. अब नए पैटर्न की जांच करें
+                        for (PatternRule rule : rules) {
+                            int len = rule.seq.length;
+                            if (nums.size() >= len) {
+                                boolean match = true;
+                                int offset = nums.size() - len;
+                                for (int j = 0; j < len; j++) {
+                                    if (nums.get(offset + j) != rule.seq[j]) {
+                                        match = false;
+                                        break;
+                                    }
+                                }
+                                if (match && rule.leftAllow != null) {
+                                    if (offset == 0) {
+                                        match = false;
+                                    } else {
+                                        int leftVal = nums.get(offset - 1);
+                                        boolean leftOk = false;
+                                        for (int allowed : rule.leftAllow) {
+                                            if (leftVal == allowed) { leftOk = true; break; }
+                                        }
+                                        match = leftOk;
+                                    }
+                                }
+                                if (match) {
+                                    out.matchAlert = "🔥 MATCH [" + out.dayName + "]: " + rule.getPatternString()
+                                            + " ➔ NEXT: " + rule.target + " (" + rule.record + " Pass)";
+                                    if (ctx != null) {
+                                        logNewAlertToSheet(ctx, todayPrefix, nums.size(), out.dayName, rule, out.liveSeries);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        out.liveSeries = "Building (" + rbChronological.size() + " R/B)";
+                    }
+                }
+            } else {
+                out.liveSeries = "HTTP " + code;
+            }
+        } catch (Exception e) {
+            out.liveSeries = "Net Err: " + e.getClass().getSimpleName();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
+    private static synchronized void logNewAlertToSheet(Context ctx, String dayPrefix, int seqLen, String dayName, PatternRule rule, String liveSeries) {
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
+            String alertId = dayPrefix + "_" + seqLen + "_" + rule.getPatternString();
+            String lastLoggedId = prefs.getString("sheet_last_logged_id", "");
+            if (alertId.equals(lastLoggedId)) return;
+
+            SimpleDateFormat sdf = new SimpleDateFormat("dd-MM-yyyy hh:mm:ss a", Locale.ENGLISH);
+            sdf.setTimeZone(TimeZone.getTimeZone("Asia/Kolkata"));
+            String nowStr = sdf.format(new Date());
+
+            JSONObject payload = new JSONObject();
+            payload.put("action", "NEW");
+            payload.put("id", alertId);
+            payload.put("time", nowStr);
+            payload.put("day", dayName);
+            payload.put("pattern", rule.getPatternString());
+            payload.put("target", rule.target);
+            payload.put("series", liveSeries);
+
+            postJsonToSheet(payload.toString());
+
+            prefs.edit()
+                    .putString("sheet_last_logged_id", alertId)
+                    .putString("sheet_pending_id", alertId)
+                    .putString("sheet_pending_day", dayPrefix)
+                    .putInt("sheet_pending_idx", seqLen)
+                    .putInt("sheet_pending_target", rule.target)
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void resolvePendingAlertInSheet(Context ctx, String todayPrefix, List<Integer> nums) {
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
+            String pendingId = prefs.getString("sheet_pending_id", "");
+            if (pendingId.isEmpty()) return;
+
+            String pendingDay = prefs.getString("sheet_pending_day", "");
+            int targetIdx = prefs.getInt("sheet_pending_idx", -1);
+            int expectedTarget = prefs.getInt("sheet_pending_target", -1);
+
+            if (!todayPrefix.equals(pendingDay)) {
+                prefs.edit().remove("sheet_pending_id").apply();
+                return;
+            }
+
+            if (targetIdx >= 0 && nums.size() > targetIdx) {
+                int actualNum = nums.get(targetIdx);
+                String status = (actualNum == expectedTarget) ? "PASS ✅" : "FAIL ❌";
+
+                JSONObject payload = new JSONObject();
+                payload.put("action", "UPDATE");
+                payload.put("id", pendingId);
+                payload.put("actual", String.valueOf(actualNum));
+                payload.put("status", status);
+
+                postJsonToSheet(payload.toString());
+                prefs.edit().remove("sheet_pending_id").apply();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void postJsonToSheet(final String jsonBody) {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(SHEET_WEBHOOK_URL);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setInstanceFollowRedirects(true);
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    byte[] input = jsonBody.getBytes(StandardCharsets.UTF_8);
+                    os.write(input, 0, input.length);
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private static long parseTimestamp(JSONObject item) {
+        try {
+            String[] keys = {"created_at", "create_time", "end_time", "time"};
+            for (String k : keys) {
+                if (item.has(k)) {
+                    Object val = item.get(k);
+                    if (val instanceof Number) {
+                        long v = ((Number) val).longValue();
+                        return v < 100000000000L ? v * 1000L : v;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+
+    public static String getTrackerJS() {
+        return "(function(){" +
+            "if(window._cooeInjected)return; window._cooeInjected=true;" +
+            "setInterval(function(){" +
+            "  let els = document.querySelectorAll('span, div, p, b, strong');" +
+            "  for(let el of els){" +
+            "    if(el.children.length === 0){" +
+            "      let t = (el.innerText || '').trim();" +
+            "      let m = t.match(/^₹\\s*([0-9,]+(?:\\.[0-9]+)?)$/);" +
+            "      if(m){" +
+            "        let val = parseFloat(m[1].replace(/,/g,''));" +
+            "        if(!isNaN(val) && val >= 0){ AndroidBridge.onBalanceUpdate(val); break; }" +
+            "      }" +
+            "    }" +
+            "  }" +
+            "}, 1500);" +
+            "let curBet = null;" +
+            "function parseBet(raw){" +
+            "  try{" +
+            "    let d = raw.trim().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));" +
+            "    let a = +(d.amount||d.money||d.bet_amount||d.total_amount||d.price||0);" +
+            "    let sel = String(d.color||d.select||d.selection||d.bet_type||d.type||'').toUpperCase();" +
+            "    let c = ['R','RED','1','TRUE','BIG'].includes(sel)?'RED':(['B','BLACK','2','FALSE','SMALL'].includes(sel)?'BLACK':'');" +
+            "    if(a>0 && c) curBet = {p:String(d.period||d.issue||''), c:c};" +
+            "  }catch(e){}" +
+            "}" +
+            "function checkRes(data){" +
+            "  let list = data?.queryset || data?.data || (Array.isArray(data)?data:[]);" +
+            "  if(!list.length || !curBet) return;" +
+            "  let rec = curBet.p ? list.find(x=>String(x.period||x.issue||'')===curBet.p) : list[0];" +
+            "  if(!rec) return;" +
+            "  let win = rec.is_red_win===true?'RED':(rec.is_black_win===true?'BLACK':'');" +
+            "  if(!win) return;" +
+            "  let isWin = (curBet.c === win); curBet = null;" +
+            "  AndroidBridge.onTradeResult(isWin);" +
+            "}" +
+            "const oFetch = window.fetch;" +
+            "window.fetch = async function(...args){" +
+            "  let u = String(args[0]?.url || args[0] || '');" +
+            "  if(args[1]?.body) parseBet(String(args[1].body));" +
+            "  const res = await oFetch.apply(this, args);" +
+            "  if(u.match(/luckyhit|records/i)) res.clone().json().then(checkRes).catch(()=>{});" +
+            "  return res;" +
+            "};" +
+            "const oOpen = XMLHttpRequest.prototype.open, oSend = XMLHttpRequest.prototype.send;" +
+            "XMLHttpRequest.prototype.open = function(m, u) { this._u = String(u || ''); return oOpen.apply(this, arguments); };" +
+            "XMLHttpRequest.prototype.send = function(b) {" +
+            "  if (b) parseBet(String(b));" +
+            "  this.addEventListener('load', () => { if (this._u?.match(/luckyhit|records/i)) try { checkRes(JSON.parse(this.responseText)); } catch (e) {} });" +
+            "  return oSend.apply(this, arguments);" +
+            "};" +
+            "})();";
+    }
+
+    public static class Bridge {
+        private final Activity act;
+        private final SharedPreferences prefs;
+        private final WebView webView;
+
+        public Bridge(Activity act, SharedPreferences prefs, WebView webView) {
+            this.act = act;
+            this.prefs = prefs;
+            this.webView = webView;
+        }
+
+        @JavascriptInterface
+        public void onBalanceUpdate(float bal) {
+            act.runOnUiThread(() -> {
+                if (isHardLocked(prefs)) return;
+                float peak = prefs.getFloat("peak_bal", 0f);
+                if (bal > peak) {
+                    peak = bal;
+                    prefs.edit().putFloat("peak_bal", peak).apply();
+                }
+                prefs.edit().putFloat("curr_bal", bal).apply();
+                if (peak >= 1f && bal <= (peak * 0.70f)) {
+                    prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS).apply();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onTradeResult(boolean isWin) {
+            act.runOnUiThread(() -> {
+                int losses = isWin ? 0 : prefs.getInt("loss_count", 0) + 1;
+                prefs.edit().putInt("loss_count", losses).apply();
+                if (losses >= 2) {
+                    prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + LOCK_2LOSS_MS).putInt("loss_count", 0).apply();
+                    webView.loadUrl("https://google.com");
+                }
+            });
+        }
+    }
+}
