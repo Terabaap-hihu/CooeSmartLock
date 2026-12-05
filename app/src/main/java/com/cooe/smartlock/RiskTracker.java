@@ -466,7 +466,7 @@ public class RiskTracker {
     }
 
     private static synchronized void logNewAlertToSheet(Context ctx, String dayPrefix, int seqLen, String dayName, PatternRule rule, String liveSeries) {
-
+try {
             SharedPreferences prefs = ctx.getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
             String alertId = dayPrefix + "_" + seqLen + "_" + rule.getPatternString();
             String lastLoggedId = prefs.getString("sheet_last_logged_id", "");
