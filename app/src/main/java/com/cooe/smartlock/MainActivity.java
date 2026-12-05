@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,7 +44,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private EditText urlInput;
-    private TextView statusBanner, patternBanner, lockTimerText, lockReasonText;
+    private TextView statusBanner, patternHeaderText, lockTimerText, lockReasonText;
+    private LinearLayout patternBannerBox, seriesBlocksContainer;
     private Switch notifSwitch;
     private LinearLayout lockOverlay;
     private SharedPreferences prefs;
@@ -79,6 +82,20 @@ public class MainActivity extends AppCompatActivity {
         statusBanner.setTextSize(11);
         topHeaderRow.addView(statusBanner, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Saaf "Home" Shortcut Button
+        TextView homeBtn = new TextView(this);
+        homeBtn.setText("🏠 Home");
+        homeBtn.setTextColor(Color.WHITE);
+        homeBtn.setTextSize(11);
+        homeBtn.setTypeface(null, Typeface.BOLD);
+        homeBtn.setBackgroundColor(Color.parseColor("#0984e3"));
+        homeBtn.setPadding(16, 6, 16, 6);
+        LinearLayout.LayoutParams homeParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        homeParams.setMargins(0, 0, 14, 0);
+        homeBtn.setOnClickListener(v -> loadSmartUrl("https://cooe03.in"));
+        topHeaderRow.addView(homeBtn, homeParams);
+
         notifSwitch = new Switch(this);
         boolean isNotifOn = prefs.getBoolean("notif_enabled", true);
         notifSwitch.setChecked(isNotifOn);
@@ -97,13 +114,25 @@ public class MainActivity extends AppCompatActivity {
         topHeaderRow.addView(notifSwitch);
         mainLayout.addView(topHeaderRow);
 
-        patternBanner = new TextView(this);
-        patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
-        patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
-        patternBanner.setPadding(16, 8, 16, 8);
-        patternBanner.setTextSize(12);
-        patternBanner.setText("⏳ Connecting to Cooe API...");
-        mainLayout.addView(patternBanner);
+        // 2-Line Stacked Pattern Banner (Upar P/F aur Neeche Number + Running Highlight)
+        patternBannerBox = new LinearLayout(this);
+        patternBannerBox.setOrientation(LinearLayout.VERTICAL);
+        patternBannerBox.setBackgroundColor(Color.parseColor("#2d3436"));
+        patternBannerBox.setPadding(16, 8, 16, 8);
+
+        patternHeaderText = new TextView(this);
+        patternHeaderText.setTextColor(Color.parseColor("#dfe6e9"));
+        patternHeaderText.setTextSize(11);
+        patternHeaderText.setText("⏳ Connecting to API...");
+        patternBannerBox.addView(patternHeaderText);
+
+        seriesBlocksContainer = new LinearLayout(this);
+        seriesBlocksContainer.setOrientation(LinearLayout.HORIZONTAL);
+        seriesBlocksContainer.setGravity(Gravity.CENTER_VERTICAL);
+        seriesBlocksContainer.setPadding(0, 6, 0, 2);
+        patternBannerBox.addView(seriesBlocksContainer);
+
+        mainLayout.addView(patternBannerBox);
 
         urlInput = new EditText(this);
         urlInput.setHint("Search Google or type URL...");
@@ -127,7 +156,7 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String u = request.getUrl().toString();
                 if (isBlockedUrl(u)) {
-                    Toast.makeText(MainActivity.this, "⛔ Cooe03 Locked hai!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "⛔ Site Locked hai!", Toast.LENGTH_SHORT).show();
                     return true;
                 }
                 urlInput.setText(u);
@@ -139,7 +168,7 @@ public class MainActivity extends AppCompatActivity {
                 if (isBlockedUrl(url)) {
                     view.stopLoading();
                     view.loadUrl("https://google.com");
-                    Toast.makeText(MainActivity.this, "⛔ Cooe03 Blocked! Lock abhi chalu hai.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "⛔ Site Blocked! Lock abhi chalu hai.", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 urlInput.setText(url);
@@ -159,7 +188,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
-                final float[] touchStartY = {0f};
+        final float[] touchStartY = {0f};
         webView.setOnTouchListener((v, event) -> {
             switch (event.getAction()) {
                 case android.view.MotionEvent.ACTION_DOWN:
@@ -203,7 +232,9 @@ public class MainActivity extends AppCompatActivity {
         urlInput.setOnEditorActionListener((v, actionId, event) -> {
             String q = urlInput.getText().toString().trim();
             if (q.isEmpty()) return true;
-            if (!q.startsWith("http")) q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com" + q;
+            if (!q.startsWith("http")) {
+                q = (q.contains(".") && !q.contains(" ")) ? "https://" + q : "https://google.com" + q;
+            }
             loadSmartUrl(q);
             return true;
         });
@@ -211,13 +242,67 @@ public class MainActivity extends AppCompatActivity {
         loadSmartUrl("https://google.com");
         startMonitorLoop();
         startDirectApiScanner();
-                Intent svc = new Intent(this, PatternService.class);
+
+        Intent svc = new Intent(this, PatternService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(svc);
         } else {
             startService(svc);
         }
+    }
 
+    private void renderStackedSeries(List<RiskTracker.StreakBlock> blocks, boolean isAlertMode) {
+        seriesBlocksContainer.removeAllViews();
+        if (blocks == null || blocks.isEmpty()) return;
+
+        for (int i = 0; i < blocks.size(); i++) {
+            RiskTracker.StreakBlock blk = blocks.get(i);
+
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.CENTER);
+            col.setPadding(10, 2, 10, 2);
+
+            // Upar P (Green) ya F (Red)
+            TextView pfTv = new TextView(this);
+            pfTv.setText(String.valueOf(blk.pfType));
+            pfTv.setTextSize(10);
+            pfTv.setTypeface(null, Typeface.BOLD);
+            pfTv.setGravity(Gravity.CENTER);
+            if (isAlertMode) {
+                pfTv.setTextColor(blk.pfType == 'P' ? Color.parseColor("#004d00") : Color.parseColor("#8b0000"));
+            } else {
+                pfTv.setTextColor(blk.pfType == 'P' ? Color.parseColor("#2ed573") : Color.parseColor("#ff6b81"));
+            }
+
+            // Neeche Number (Running digit alag chamkile color me)
+            TextView numTv = new TextView(this);
+            numTv.setText(String.valueOf(blk.count));
+            numTv.setTextSize(14);
+            numTv.setTypeface(null, Typeface.BOLD);
+            numTv.setGravity(Gravity.CENTER);
+
+            if (blk.isRunning) {
+                // Running String ko alag highlight color (Cyan / Blue) me dikhayein
+                numTv.setTextColor(isAlertMode ? Color.BLUE : Color.parseColor("#00cec9"));
+                col.setBackgroundColor(isAlertMode ? Color.parseColor("#55efc4") : Color.parseColor("#1e272e"));
+            } else {
+                numTv.setTextColor(isAlertMode ? Color.BLACK : Color.parseColor("#ffeaa7"));
+            }
+
+            col.addView(pfTv);
+            col.addView(numTv);
+            seriesBlocksContainer.addView(col);
+
+            if (i < blocks.size() - 1) {
+                TextView dash = new TextView(this);
+                dash.setText("-");
+                dash.setTextSize(13);
+                dash.setTextColor(isAlertMode ? Color.DKGRAY : Color.GRAY);
+                dash.setPadding(2, 10, 2, 0);
+                seriesBlocksContainer.addView(dash);
+            }
+        }
     }
 
     private void startDirectApiScanner() {
@@ -228,18 +313,21 @@ public class MainActivity extends AppCompatActivity {
                     RiskTracker.ScanResult res = RiskTracker.fetchAndScan(MainActivity.this);
                     runOnUiThread(() -> {
                         if (!res.matchAlert.isEmpty()) {
-                            patternBanner.setBackgroundColor(Color.parseColor("#00b894"));
-                            patternBanner.setTextColor(Color.BLACK);
-                            patternBanner.setText(res.matchAlert + " | Series: " + res.liveSeries);
+                            patternBannerBox.setBackgroundColor(Color.parseColor("#00b894"));
+                            patternHeaderText.setTextColor(Color.BLACK);
+                            patternHeaderText.setText(res.matchAlert);
+                            renderStackedSeries(res.recentBlocks, true);
+
                             if (prefs.getBoolean("notif_enabled", true) && !res.matchAlert.equals(lastAlertSent)) {
                                 lastAlertSent = res.matchAlert;
                                 pushNotification(res.matchAlert);
                             }
                         } else {
                             lastAlertSent = "";
-                            patternBanner.setBackgroundColor(Color.parseColor("#2d3436"));
-                            patternBanner.setTextColor(Color.parseColor("#ffeaa7"));
-                            patternBanner.setText("📅 " + res.dayName + " (5:30AM) | Live: " + res.liveSeries + " | Rules: " + res.scannedCount);
+                            patternBannerBox.setBackgroundColor(Color.parseColor("#2d3436"));
+                            patternHeaderText.setTextColor(Color.parseColor("#dfe6e9"));
+                            patternHeaderText.setText("📅 " + res.dayName + " (5:30AM) | Rules: " + res.scannedCount + (res.recentBlocks.isEmpty() ? " | " + res.liveSeries : ""));
+                            renderStackedSeries(res.recentBlocks, false);
                         }
                     });
                 });
@@ -279,14 +367,14 @@ public class MainActivity extends AppCompatActivity {
     private boolean isBlockedUrl(String url) {
         if (url == null) return false;
         String low = url.toLowerCase();
-        boolean isGoogleSearch = low.startsWith("https://google.com");
+        boolean isGoogleSearch = low.startsWith("https://google.com") || low.startsWith("https://google.com");
         return RiskTracker.isTradingBlocked(prefs) && !isGoogleSearch && (low.contains("cooe") || low.contains("luckyhit"));
     }
 
     private void loadSmartUrl(String url) {
         if (RiskTracker.isHardLocked(prefs)) return;
         if (isBlockedUrl(url)) {
-            Toast.makeText(this, "⛔ 2 Loss Lock Active! Cooe03 band hai.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "⛔ 2 Loss Lock Active! Site band hai.", Toast.LENGTH_LONG).show();
             return;
         }
         webView.loadUrl(url);
