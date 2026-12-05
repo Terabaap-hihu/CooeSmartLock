@@ -443,11 +443,30 @@ public class RiskTracker {
                                         if (!leftOk) match = false;
                                     }
                                 }
-                                if (match) {
+                                                               if (match) {
                                     out.matchAlert = "🔥 MATCH: " + rule.getPatternString() + " -> Next: [" + rule.target + "] (" + rule.record + ")";
                                     if (ctx != null) {
+                                        logNewAlertToSheet(ctx, todayPrefix, nums.size(), out.dayName, rule, out.liveSeries);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                out.liveSeries = "API Err: " + code;
+            }
+        } catch (Exception e) {
+            out.liveSeries = "Net Err: " + e.getClass().getSimpleName();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return out;
+    }
+
     private static synchronized void logNewAlertToSheet(Context ctx, String dayPrefix, int seqLen, String dayName, PatternRule rule, String liveSeries) {
-        try {
+
             SharedPreferences prefs = ctx.getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
             String alertId = dayPrefix + "_" + seqLen + "_" + rule.getPatternString();
             String lastLoggedId = prefs.getString("sheet_last_logged_id", "");
