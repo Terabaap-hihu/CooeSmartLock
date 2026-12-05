@@ -27,14 +27,30 @@ public class RiskTracker {
     public static final long LOCK_30SL_MS = 12L * 60 * 60 * 1000;
     public static final String DUMMY_TOKEN = "Token c2eb0238f9b5bdd99a2e07c39fd4fe0b9ea1936d";
     public static final String DOMAIN = "https://cooe03.in";
-    public static final String SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyH0arSknP1e9nSvsTZtr80oAIaL6myuQZE0yib13tz9DhyBTZNA2RBroYpqvieH5Tqzg/exec";
+    public static final String SHEET_WEBHOOK_URL = "https://google.com";
 
-    // पीरियड-आधारित यूनिक मेमोरी (ताकि कोई भी राउंड दो बार न जुड़े)
     private static final TreeMap<String, Character> livePeriodMap = new TreeMap<>();
     private static List<Character> cachedSheetRB = new ArrayList<>();
     private static String activeDayPrefix = "";
     private static long lastSheetSyncMs = 0L;
     private static boolean isSyncingSheet = false;
+
+    public static class StreakBlock {
+        public final char pfType; // 'P' ya 'F'
+        public final int count;
+        public final boolean isRunning;
+
+        public StreakBlock(char pfType, int count, boolean isRunning) {
+            this.pfType = pfType;
+            this.count = count;
+            this.isRunning = isRunning;
+        }
+    }
+
+    public static class CompressionOutput {
+        public final List<Integer> lockedNumbers = new ArrayList<>();
+        public final List<StreakBlock> displayBlocks = new ArrayList<>();
+    }
 
     public static class PatternRule {
         public final int[] seq;
@@ -64,6 +80,7 @@ public class RiskTracker {
         public String liveSeries;
         public String matchAlert;
         public int scannedCount;
+        public List<StreakBlock> recentBlocks = new ArrayList<>();
     }
 
     public static Calendar getAdjustedCalendar() {
@@ -156,57 +173,73 @@ public class RiskTracker {
         return rules;
     }
 
-    public static List<Integer> compressRBtoNumbers(List<Character> rbList) {
-        List<Integer> numbers = new ArrayList<>();
-        if (rbList == null || rbList.size() < 3) return numbers;
+    // Sheet3 (updateSheet3Fast) ke 100% exact logic par aadharit compression
+    public static CompressionOutput compressRBExact(List<Character> rbList) {
+        CompressionOutput out = new CompressionOutput();
+        if (rbList == null || rbList.size() < 3) return out;
 
-        class Run { char c; int len; Run(char c, int len) { this.c = c; this.len = len; } }
-        List<Run> runs = new ArrayList<>();
-        char cur = rbList.get(0);
-        int count = 1;
-        for (int i = 1; i < rbList.size(); i++) {
-            if (rbList.get(i) == cur) {
-                count++;
-            } else {
-                runs.add(new Run(cur, count));
-                cur = rbList.get(i);
-                count = 1;
-            }
-        }
+        boolean isStarted = false;
+        char initColor = 0;
+        char lastColor = 0;
+        int currRun = 0;
+        int singleCount = 0;
 
         List<Character> pfList = new ArrayList<>();
-        int chainSum = 0;
-        for (int i = 0; i < runs.size(); i++) {
-            Run r = runs.get(i);
-            if (r.len == 1) {
-                boolean prevBig = (i > 0 && runs.get(i - 1).len >= 2);
-                boolean nextBig = (i + 1 < runs.size() && runs.get(i + 1).len >= 2);
-                if (chainSum == 0 && prevBig && nextBig) {
-                    continue;
-                } else {
-                    chainSum += 1;
+
+        for (char ch : rbList) {
+            if (ch != 'R' && ch != 'B') continue;
+
+            if (!isStarted) {
+                if (initColor == 0) {
+                    initColor = ch;
+                } else if (ch != initColor) {
+                    isStarted = true;
+                    lastColor = ch;
+                    currRun = 1;
                 }
+                continue;
+            }
+
+            if (ch == lastColor) {
+                currRun++;
             } else {
-                int total = chainSum + r.len;
-                chainSum = 0;
-                pfList.add((total % 2 == 0) ? 'P' : 'F');
+                if (currRun == 1) {
+                    singleCount++;
+                } else {
+                    char res = 'F';
+                    if (singleCount <= 1) {
+                        res = (currRun % 2 == 0) ? 'P' : 'F';
+                    } else {
+                        res = (singleCount % 2 == 0 && currRun % 2 == 0) ? 'P' : 'F';
+                    }
+                    pfList.add(res);
+                    singleCount = 0;
+                }
+                lastColor = ch;
+                currRun = 1;
             }
         }
 
-        if (pfList.size() < 2) return numbers;
+        if (pfList.isEmpty()) return out;
 
-        char curPF = pfList.get(0);
-        int pfCount = 1;
+        char pfType = pfList.get(0);
+        int pfRun = 1;
+
         for (int i = 1; i < pfList.size(); i++) {
-            if (pfList.get(i) == curPF) {
-                pfCount++;
+            char curPF = pfList.get(i);
+            if (curPF == pfType) {
+                pfRun++;
             } else {
-                numbers.add(pfCount);
-                curPF = pfList.get(i);
-                pfCount = 1;
+                out.lockedNumbers.add(pfRun);
+                out.displayBlocks.add(new StreakBlock(pfType, pfRun, false));
+                pfType = curPF;
+                pfRun = 1;
             }
         }
-        return numbers;
+
+        // Aakhiri chal rahi (Running) string ko alag se display ke liye add karein
+        out.displayBlocks.add(new StreakBlock(pfType, pfRun, true));
+        return out;
     }
     private static synchronized void ensureDayState(String todayPrefix) {
         if (!todayPrefix.equals(activeDayPrefix)) {
@@ -219,7 +252,7 @@ public class RiskTracker {
 
     private static void triggerSheetHistorySync(final String todayPrefix) {
         long now = System.currentTimeMillis();
-        if (isSyncingSheet || (now - lastSheetSyncMs < 120000L && !cachedSheetRB.isEmpty())) {
+        if (isSyncingSheet || (now - lastSheetSyncMs < 60000L && !cachedSheetRB.isEmpty())) {
             return;
         }
         isSyncingSheet = true;
@@ -274,7 +307,8 @@ public class RiskTracker {
         if (uniqueLiveRB == null || uniqueLiveRB.isEmpty()) return sheetRB;
 
         int maxCheck = Math.min(sheetRB.size(), uniqueLiveRB.size());
-        for (int k = maxCheck; k >= 5; k--) {
+        // Kam se kam 20 exact rounds match hone par hi merge karein (galat shift se bachne ke liye)
+        for (int k = maxCheck; k >= 20; k--) {
             boolean match = true;
             for (int i = 0; i < k; i++) {
                 if (!sheetRB.get(sheetRB.size() - k + i).equals(uniqueLiveRB.get(i))) {
@@ -290,7 +324,8 @@ public class RiskTracker {
                 return combined;
             }
         }
-        return (uniqueLiveRB.size() >= sheetRB.size()) ? uniqueLiveRB : sheetRB;
+        // Agar overlap match na ho to seedha 100% taaza Live API data use karein
+        return uniqueLiveRB;
     }
 
     public static synchronized ScanResult fetchAndScan(Context ctx) {
@@ -361,7 +396,13 @@ public class RiskTracker {
 
                     List<Character> uniqueLiveRB = new ArrayList<>(livePeriodMap.values());
                     List<Character> rbChronological = buildExactDailyRB(cachedSheetRB, uniqueLiveRB);
-                    List<Integer> nums = compressRBtoNumbers(rbChronological);
+                    CompressionOutput comp = compressRBExact(rbChronological);
+                    List<Integer> nums = comp.lockedNumbers;
+
+                    if (!comp.displayBlocks.isEmpty()) {
+                        int startBlk = Math.max(0, comp.displayBlocks.size() - 9);
+                        out.recentBlocks = new ArrayList<>(comp.displayBlocks.subList(startBlk, comp.displayBlocks.size()));
+                    }
 
                     if (!nums.isEmpty()) {
                         StringBuilder ser = new StringBuilder();
@@ -387,43 +428,24 @@ public class RiskTracker {
                                         break;
                                     }
                                 }
-                                if (match && rule.leftAllow != null) {
-                                    if (offset == 0) {
+                                if (match && rule.leftAllow != null && rule.leftAllow.length > 0) {
+                                    if (offset - 1 < 0) {
                                         match = false;
                                     } else {
                                         int leftVal = nums.get(offset - 1);
                                         boolean leftOk = false;
                                         for (int allowed : rule.leftAllow) {
-                                            if (leftVal == allowed) { leftOk = true; break; }
+                                            if (leftVal == allowed) {
+                                                leftOk = true;
+                                                break;
+                                            }
                                         }
-                                        match = leftOk;
+                                        if (!leftOk) match = false;
                                     }
                                 }
                                 if (match) {
-                                    out.matchAlert = "🔥 MATCH [" + out.dayName + "]: " + rule.getPatternString()
-                                            + " ➔ NEXT: " + rule.target + " (" + rule.record + " Pass)";
+                                    out.matchAlert = "🔥 MATCH: " + rule.getPatternString() + " -> Next: [" + rule.target + "] (" + rule.record + ")";
                                     if (ctx != null) {
-                                        logNewAlertToSheet(ctx, todayPrefix, nums.size(), out.dayName, rule, out.liveSeries);
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        out.liveSeries = "Building (" + rbChronological.size() + " R/B)";
-                    }
-                }
-            } else {
-                out.liveSeries = "HTTP " + code;
-            }
-        } catch (Exception e) {
-            out.liveSeries = "Net Err: " + e.getClass().getSimpleName();
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        return out;
-    }
-
     private static synchronized void logNewAlertToSheet(Context ctx, String dayPrefix, int seqLen, String dayName, PatternRule rule, String liveSeries) {
         try {
             SharedPreferences prefs = ctx.getSharedPreferences("CooeSmartPrefs", Context.MODE_PRIVATE);
@@ -596,27 +618,35 @@ public class RiskTracker {
         @JavascriptInterface
         public void onBalanceUpdate(float bal) {
             act.runOnUiThread(() -> {
-                if (isHardLocked(prefs)) return;
+                checkDailyReset(prefs);
                 float peak = prefs.getFloat("peak_bal", 0f);
+                SharedPreferences.Editor ed = prefs.edit().putFloat("curr_bal", bal);
                 if (bal > peak) {
                     peak = bal;
-                    prefs.edit().putFloat("peak_bal", peak).apply();
+                    ed.putFloat("peak_bal", peak);
                 }
-                prefs.edit().putFloat("curr_bal", bal).apply();
-                if (peak >= 1f && bal <= (peak * 0.70f)) {
-                    prefs.edit().putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS).apply();
+                if (peak > 0 && bal <= peak * 0.70f && !isHardLocked(prefs)) {
+                    ed.putLong("hard_lock_until", System.currentTimeMillis() + LOCK_30SL_MS);
                 }
+                ed.apply();
             });
         }
 
         @JavascriptInterface
         public void onTradeResult(boolean isWin) {
             act.runOnUiThread(() -> {
-                int losses = isWin ? 0 : prefs.getInt("loss_count", 0) + 1;
-                prefs.edit().putInt("loss_count", losses).apply();
-                if (losses >= 2) {
-                    prefs.edit().putLong("trade_lock_until", System.currentTimeMillis() + LOCK_2LOSS_MS).putInt("loss_count", 0).apply();
-                    webView.loadUrl("https://google.com");
+                checkDailyReset(prefs);
+                if (isWin) {
+                    prefs.edit().putInt("loss_count", 0).apply();
+                } else {
+                    int losses = prefs.getInt("loss_count", 0) + 1;
+                    SharedPreferences.Editor ed = prefs.edit().putInt("loss_count", losses);
+                    if (losses >= 2) {
+                        ed.putLong("trade_lock_until", System.currentTimeMillis() + LOCK_2LOSS_MS);
+                        ed.putInt("loss_count", 0);
+                        webView.loadUrl("https://google.com");
+                    }
+                    ed.apply();
                 }
             });
         }
