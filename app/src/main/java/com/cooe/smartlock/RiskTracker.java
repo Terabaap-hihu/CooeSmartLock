@@ -250,56 +250,52 @@ public class RiskTracker {
         }
     }
 
-    private static void triggerSheetHistorySync(final String todayPrefix) {
+    private static void syncSheetHistoryImmediate(final String todayPrefix) {
         long now = System.currentTimeMillis();
-        if (isSyncingSheet || (now - lastSheetSyncMs < 60000L && !cachedSheetRB.isEmpty())) {
+        if (now - lastSheetSyncMs < 45000L && !cachedSheetRB.isEmpty()) {
             return;
         }
-        isSyncingSheet = true;
-        new Thread(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL(SHEET_WEBHOOK_URL);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                conn.setInstanceFollowRedirects(true);
-                conn.setDoOutput(true);
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(10000);
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(SHEET_WEBHOOK_URL);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setInstanceFollowRedirects(true);
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
 
-                String body = "{\"action\":\"FETCH_HISTORY\"}";
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(body.getBytes(StandardCharsets.UTF_8));
-                }
+            String body = "{\"action\":\"FETCH_HISTORY\"}";
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
 
-                if (conn.getResponseCode() == 200) {
-                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line);
-                    br.close();
+            if (conn.getResponseCode() == 200) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
 
-                    JSONObject json = new JSONObject(sb.toString());
-                    JSONArray arr = json.optJSONArray("rb");
-                    if (arr != null && arr.length() > 0) {
-                        List<Character> fresh = new ArrayList<>();
-                        for (int i = 0; i < arr.length(); i++) {
-                            String s = arr.optString(i, "");
-                            if (!s.isEmpty()) fresh.add(s.charAt(0));
-                        }
-                        if (todayPrefix.equals(activeDayPrefix)) {
-                            cachedSheetRB = fresh;
-                            lastSheetSyncMs = System.currentTimeMillis();
-                        }
+                JSONObject json = new JSONObject(sb.toString());
+                JSONArray arr = json.optJSONArray("rb");
+                if (arr != null && arr.length() > 0) {
+                    List<Character> fresh = new ArrayList<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        String s = arr.optString(i, "");
+                        if (!s.isEmpty()) fresh.add(s.charAt(0));
+                    }
+                    if (todayPrefix.equals(activeDayPrefix)) {
+                        cachedSheetRB = fresh;
+                        lastSheetSyncMs = System.currentTimeMillis();
                     }
                 }
-            } catch (Exception ignored) {
-            } finally {
-                isSyncingSheet = false;
-                if (conn != null) conn.disconnect();
             }
-        }).start();
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private static List<Character> buildExactDailyRB(List<Character> sheetRB, List<Character> uniqueLiveRB) {
@@ -307,8 +303,8 @@ public class RiskTracker {
         if (uniqueLiveRB == null || uniqueLiveRB.isEmpty()) return sheetRB;
 
         int maxCheck = Math.min(sheetRB.size(), uniqueLiveRB.size());
-        // Kam se kam 20 exact rounds match hone par hi merge karein (galat shift se bachne ke liye)
-        for (int k = maxCheck; k >= 20; k--) {
+        // Kam se kam 10 exact rounds match hone par Sheet aur Live ko jodein
+        for (int k = maxCheck; k >= 10; k--) {
             boolean match = true;
             for (int i = 0; i < k; i++) {
                 if (!sheetRB.get(sheetRB.size() - k + i).equals(uniqueLiveRB.get(i))) {
@@ -324,9 +320,9 @@ public class RiskTracker {
                 return combined;
             }
         }
-        // Agar overlap match na ho to seedha 100% taaza Live API data use karein
         return uniqueLiveRB;
     }
+
 
     public static synchronized ScanResult fetchAndScan(Context ctx) {
         ScanResult out = new ScanResult();
@@ -340,7 +336,7 @@ public class RiskTracker {
 
         String todayPrefix = getTodayPeriodPrefix();
         ensureDayState(todayPrefix);
-        triggerSheetHistorySync(todayPrefix);
+        syncSheetHistoryImmediate(todayPrefix);
 
         HttpURLConnection conn = null;
         try {
@@ -400,7 +396,7 @@ public class RiskTracker {
                     List<Integer> nums = comp.lockedNumbers;
 
                     if (!comp.displayBlocks.isEmpty()) {
-                        int startBlk = Math.max(0, comp.displayBlocks.size() - 9);
+                        int startBlk = Math.max(0, comp.displayBlocks.size() - 10);
                         out.recentBlocks = new ArrayList<>(comp.displayBlocks.subList(startBlk, comp.displayBlocks.size()));
                     }
 
