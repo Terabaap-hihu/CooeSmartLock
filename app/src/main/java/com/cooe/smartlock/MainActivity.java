@@ -114,25 +114,28 @@ public class MainActivity extends AppCompatActivity {
         topHeaderRow.addView(notifSwitch);
         mainLayout.addView(topHeaderRow);
 
-        // 2-Line Stacked Pattern Banner (Upar P/F aur Neeche Number + Running Highlight)
+             // Slim Single-Row Pattern Banner (Left: "Sat => Rule: 3" | Right: Stacked P/F Series)
         patternBannerBox = new LinearLayout(this);
-        patternBannerBox.setOrientation(LinearLayout.VERTICAL);
+        patternBannerBox.setOrientation(LinearLayout.HORIZONTAL);
+        patternBannerBox.setGravity(Gravity.CENTER_VERTICAL);
         patternBannerBox.setBackgroundColor(Color.parseColor("#2d3436"));
-        patternBannerBox.setPadding(16, 8, 16, 8);
+        patternBannerBox.setPadding(12, 4, 12, 4);
 
         patternHeaderText = new TextView(this);
-        patternHeaderText.setTextColor(Color.parseColor("#dfe6e9"));
+        patternHeaderText.setTextColor(Color.parseColor("#ffeaa7"));
         patternHeaderText.setTextSize(11);
-        patternHeaderText.setText("⏳ Connecting to API...");
+        patternHeaderText.setTypeface(null, Typeface.BOLD);
+        patternHeaderText.setPadding(0, 0, 12, 0);
+        patternHeaderText.setText("⏳...");
         patternBannerBox.addView(patternHeaderText);
 
         seriesBlocksContainer = new LinearLayout(this);
         seriesBlocksContainer.setOrientation(LinearLayout.HORIZONTAL);
         seriesBlocksContainer.setGravity(Gravity.CENTER_VERTICAL);
-        seriesBlocksContainer.setPadding(0, 6, 0, 2);
-        patternBannerBox.addView(seriesBlocksContainer);
+        patternBannerBox.addView(seriesBlocksContainer, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         mainLayout.addView(patternBannerBox);
+
 
         urlInput = new EditText(this);
         urlInput.setHint("Search Google or type URL...");
@@ -251,7 +254,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void renderStackedSeries(List<RiskTracker.StreakBlock> blocks, boolean isAlertMode) {
+        private void renderStackedSeries(List<RiskTracker.StreakBlock> blocks, boolean isAlertMode) {
         seriesBlocksContainer.removeAllViews();
         if (blocks == null || blocks.isEmpty()) return;
 
@@ -261,12 +264,11 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setGravity(Gravity.CENTER);
-            col.setPadding(10, 2, 10, 2);
+            col.setPadding(7, 1, 7, 1);
 
-            // Upar P (Green) ya F (Red)
             TextView pfTv = new TextView(this);
             pfTv.setText(String.valueOf(blk.pfType));
-            pfTv.setTextSize(10);
+            pfTv.setTextSize(9);
             pfTv.setTypeface(null, Typeface.BOLD);
             pfTv.setGravity(Gravity.CENTER);
             if (isAlertMode) {
@@ -275,17 +277,17 @@ public class MainActivity extends AppCompatActivity {
                 pfTv.setTextColor(blk.pfType == 'P' ? Color.parseColor("#2ed573") : Color.parseColor("#ff6b81"));
             }
 
-            // Neeche Number (Running digit alag chamkile color me)
             TextView numTv = new TextView(this);
             numTv.setText(String.valueOf(blk.count));
-            numTv.setTextSize(14);
+            numTv.setTextSize(13);
             numTv.setTypeface(null, Typeface.BOLD);
             numTv.setGravity(Gravity.CENTER);
 
             if (blk.isRunning) {
-                // Running String ko alag highlight color (Cyan / Blue) me dikhayein
-                numTv.setTextColor(isAlertMode ? Color.BLUE : Color.parseColor("#00cec9"));
-                col.setBackgroundColor(isAlertMode ? Color.parseColor("#55efc4") : Color.parseColor("#1e272e"));
+                // Running String ko alag bright box me dikhayein
+                numTv.setTextColor(Color.BLACK);
+                pfTv.setTextColor(Color.BLACK);
+                col.setBackgroundColor(Color.parseColor("#00cec9"));
             } else {
                 numTv.setTextColor(isAlertMode ? Color.BLACK : Color.parseColor("#ffeaa7"));
             }
@@ -297,9 +299,9 @@ public class MainActivity extends AppCompatActivity {
             if (i < blocks.size() - 1) {
                 TextView dash = new TextView(this);
                 dash.setText("-");
-                dash.setTextSize(13);
+                dash.setTextSize(11);
                 dash.setTextColor(isAlertMode ? Color.DKGRAY : Color.GRAY);
-                dash.setPadding(2, 10, 2, 0);
+                dash.setPadding(1, 5, 1, 0);
                 seriesBlocksContainer.addView(dash);
             }
         }
@@ -312,10 +314,13 @@ public class MainActivity extends AppCompatActivity {
                 apiExecutor.execute(() -> {
                     RiskTracker.ScanResult res = RiskTracker.fetchAndScan(MainActivity.this);
                     runOnUiThread(() -> {
+                        String shortDay = (res.dayName != null && res.dayName.length() >= 3)
+                                ? res.dayName.substring(0, 3) : "Day";
+
                         if (!res.matchAlert.isEmpty()) {
                             patternBannerBox.setBackgroundColor(Color.parseColor("#00b894"));
                             patternHeaderText.setTextColor(Color.BLACK);
-                            patternHeaderText.setText(res.matchAlert);
+                            patternHeaderText.setText("🔥 " + shortDay + " => Rule: " + res.scannedCount);
                             renderStackedSeries(res.recentBlocks, true);
 
                             if (prefs.getBoolean("notif_enabled", true) && !res.matchAlert.equals(lastAlertSent)) {
@@ -325,8 +330,8 @@ public class MainActivity extends AppCompatActivity {
                         } else {
                             lastAlertSent = "";
                             patternBannerBox.setBackgroundColor(Color.parseColor("#2d3436"));
-                            patternHeaderText.setTextColor(Color.parseColor("#dfe6e9"));
-                            patternHeaderText.setText("📅 " + res.dayName + " (5:30AM) | Rules: " + res.scannedCount + (res.recentBlocks.isEmpty() ? " | " + res.liveSeries : ""));
+                            patternHeaderText.setTextColor(Color.parseColor("#ffeaa7"));
+                            patternHeaderText.setText(shortDay + " => Rule: " + res.scannedCount);
                             renderStackedSeries(res.recentBlocks, false);
                         }
                     });
