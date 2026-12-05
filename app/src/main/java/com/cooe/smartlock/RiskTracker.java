@@ -27,13 +27,17 @@ public class RiskTracker {
     public static final long LOCK_30SL_MS = 12L * 60 * 60 * 1000;
     public static final String DUMMY_TOKEN = "Token c2eb0238f9b5bdd99a2e07c39fd4fe0b9ea1936d";
     public static final String DOMAIN = "https://cooe03.in";
-    public static final String SHEET_WEBHOOK_URL = "https://google.com";
+    public static final String SHEET_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyH0arSknP1e9nSvsTZtr80oAIaL6myuQZE0yib13tz9DhyBTZNA2RBroYpqvieH5Tqzg/exec";
 
-    private static final TreeMap<String, Character> livePeriodMap = new TreeMap<>();
-    private static List<Character> cachedSheetRB = new ArrayList<>();
+       private static final TreeMap<String, Character> livePeriodMap = new TreeMap<>();
+    private static List<Character> cachedSheetPF = new ArrayList<>();
+    private static List<Character> cachedSheetTailRB = new ArrayList<>();
+    private static char s3LastColor = 0;
+    private static int s3CurrRun = 0;
+    private static int s3SingleCount = 0;
     private static String activeDayPrefix = "";
     private static long lastSheetSyncMs = 0L;
-    private static boolean isSyncingSheet = false;
+
 
     public static class StreakBlock {
         public final char pfType; // 'P' ya 'F'
@@ -245,14 +249,18 @@ public class RiskTracker {
         if (!todayPrefix.equals(activeDayPrefix)) {
             activeDayPrefix = todayPrefix;
             livePeriodMap.clear();
-            cachedSheetRB = new ArrayList<>();
+            cachedSheetPF = new ArrayList<>();
+            cachedSheetTailRB = new ArrayList<>();
+            s3LastColor = 0;
+            s3CurrRun = 0;
+            s3SingleCount = 0;
             lastSheetSyncMs = 0L;
         }
     }
 
     private static void syncSheetHistoryImmediate(final String todayPrefix) {
         long now = System.currentTimeMillis();
-        if (now - lastSheetSyncMs < 45000L && !cachedSheetRB.isEmpty()) {
+        if (now - lastSheetSyncMs < 45000L && !cachedSheetPF.isEmpty()) {
             return;
         }
         HttpURLConnection conn = null;
@@ -279,17 +287,32 @@ public class RiskTracker {
                 br.close();
 
                 JSONObject json = new JSONObject(sb.toString());
-                JSONArray arr = json.optJSONArray("rb");
-                if (arr != null && arr.length() > 0) {
-                    List<Character> fresh = new ArrayList<>();
-                    for (int i = 0; i < arr.length(); i++) {
-                        String s = arr.optString(i, "");
-                        if (!s.isEmpty()) fresh.add(s.charAt(0));
+                JSONArray pfArr = json.optJSONArray("pf");
+                JSONArray tailArr = json.optJSONArray("tailRB");
+                JSONObject s3Obj = json.optJSONObject("s3");
+
+                if (pfArr != null && pfArr.length() > 0 && todayPrefix.equals(activeDayPrefix)) {
+                    List<Character> freshPF = new ArrayList<>();
+                    for (int i = 0; i < pfArr.length(); i++) {
+                        String s = pfArr.optString(i, "");
+                        if (!s.isEmpty()) freshPF.add(s.charAt(0));
                     }
-                    if (todayPrefix.equals(activeDayPrefix)) {
-                        cachedSheetRB = fresh;
-                        lastSheetSyncMs = System.currentTimeMillis();
+                    List<Character> freshTail = new ArrayList<>();
+                    if (tailArr != null) {
+                        for (int i = 0; i < tailArr.length(); i++) {
+                            String s = tailArr.optString(i, "");
+                            if (!s.isEmpty()) freshTail.add(s.charAt(0));
+                        }
                     }
+                    cachedSheetPF = freshPF;
+                    cachedSheetTailRB = freshTail;
+                    if (s3Obj != null) {
+                        String lc = s3Obj.optString("lastColor", "");
+                        s3LastColor = lc.isEmpty() ? 0 : lc.charAt(0);
+                        s3CurrRun = s3Obj.optInt("currRun", 0);
+                        s3SingleCount = s3Obj.optInt("singleCount", 0);
+                    }
+                    lastSheetSyncMs = System.currentTimeMillis();
                 }
             }
         } catch (Exception ignored) {
@@ -298,30 +321,79 @@ public class RiskTracker {
         }
     }
 
-    private static List<Character> buildExactDailyRB(List<Character> sheetRB, List<Character> uniqueLiveRB) {
-        if (sheetRB == null || sheetRB.isEmpty()) return uniqueLiveRB;
-        if (uniqueLiveRB == null || uniqueLiveRB.isEmpty()) return sheetRB;
+    private static CompressionOutput buildFromSheetPFAndLive(List<Character> uniqueLiveRB) {
+        if (cachedSheetPF.isEmpty()) {
+            return compressRBExact(uniqueLiveRB);
+        }
 
-        int maxCheck = Math.min(sheetRB.size(), uniqueLiveRB.size());
-        // Kam se kam 10 exact rounds match hone par Sheet aur Live ko jodein
-        for (int k = maxCheck; k >= 10; k--) {
-            boolean match = true;
-            for (int i = 0; i < k; i++) {
-                if (!sheetRB.get(sheetRB.size() - k + i).equals(uniqueLiveRB.get(i))) {
-                    match = false;
+        List<Character> fullPF = new ArrayList<>(cachedSheetPF);
+
+        // Sheet1 ke tailRB aur Live API ke beech exact match dhoondhkar aage ke naye R/B nikalein
+        if (!cachedSheetTailRB.isEmpty() && uniqueLiveRB != null && !uniqueLiveRB.isEmpty()) {
+            int maxK = Math.min(cachedSheetTailRB.size(), uniqueLiveRB.size());
+            int matchIdx = -1;
+            for (int k = maxK; k >= 6; k--) {
+                boolean ok = true;
+                for (int i = 0; i < k; i++) {
+                    if (!cachedSheetTailRB.get(cachedSheetTailRB.size() - k + i).equals(uniqueLiveRB.get(i))) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    matchIdx = k;
                     break;
                 }
             }
-            if (match) {
-                List<Character> combined = new ArrayList<>(sheetRB);
-                for (int i = k; i < uniqueLiveRB.size(); i++) {
-                    combined.add(uniqueLiveRB.get(i));
+
+            if (matchIdx != -1 && matchIdx < uniqueLiveRB.size()) {
+                char lastC = s3LastColor;
+                int cRun = s3CurrRun;
+                int sCnt = s3SingleCount;
+
+                for (int i = matchIdx; i < uniqueLiveRB.size(); i++) {
+                    char ch = uniqueLiveRB.get(i);
+                    if (lastC == 0) {
+                        lastC = ch;
+                        cRun = 1;
+                    } else if (ch == lastC) {
+                        cRun++;
+                    } else {
+                        if (cRun == 1) {
+                            sCnt++;
+                        } else {
+                            char res = (sCnt <= 1) ? ((cRun % 2 == 0) ? 'P' : 'F') : ((sCnt % 2 == 0 && cRun % 2 == 0) ? 'P' : 'F');
+                            fullPF.add(res);
+                            sCnt = 0;
+                        }
+                        lastC = ch;
+                        cRun = 1;
+                    }
                 }
-                return combined;
             }
         }
-        return uniqueLiveRB;
+
+        // Ab pure P/F list se khud number blocks banayein
+        CompressionOutput out = new CompressionOutput();
+        if (fullPF.isEmpty()) return out;
+
+        char pfType = fullPF.get(0);
+        int pfRun = 1;
+        for (int i = 1; i < fullPF.size(); i++) {
+            char curPF = fullPF.get(i);
+            if (curPF == pfType) {
+                pfRun++;
+            } else {
+                out.lockedNumbers.add(pfRun);
+                out.displayBlocks.add(new StreakBlock(pfType, pfRun, false));
+                pfType = curPF;
+                pfRun = 1;
+            }
+        }
+        out.displayBlocks.add(new StreakBlock(pfType, pfRun, true));
+        return out;
     }
+
 
 
     public static synchronized ScanResult fetchAndScan(Context ctx) {
@@ -391,8 +463,7 @@ public class RiskTracker {
                     }
 
                     List<Character> uniqueLiveRB = new ArrayList<>(livePeriodMap.values());
-                    List<Character> rbChronological = buildExactDailyRB(cachedSheetRB, uniqueLiveRB);
-                    CompressionOutput comp = compressRBExact(rbChronological);
+                    CompressionOutput comp = buildFromSheetPFAndLive(uniqueLiveRB);
                     List<Integer> nums = comp.lockedNumbers;
 
                     if (!comp.displayBlocks.isEmpty()) {
